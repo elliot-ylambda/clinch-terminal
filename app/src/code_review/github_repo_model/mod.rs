@@ -1,4 +1,4 @@
-use warpui::{AppContext, Entity, ModelContext, ModelHandle};
+use warpui::{AppContext, Entity, EntityId, ModelContext, ModelHandle};
 
 #[cfg(feature = "local_fs")]
 mod local;
@@ -92,6 +92,26 @@ impl GitHubRepoModel {
             #[cfg(feature = "local_fs")]
             Self::Local(m) => m.update(ctx, |m, ctx| m.refresh_repository_info(ctx)),
             Self::Remote(m) => m.update(ctx, |m, ctx| m.refresh_repository_info(ctx)),
+        }
+    }
+
+    /// Registers `view_id` as showing this repo's GitHub info, so periodic
+    /// `gh` fetches run only while a registered view is on screen. Remote
+    /// repos are fetched by the remote host, so there is nothing to pace.
+    pub fn add_viewer(&self, view_id: EntityId, ctx: &mut ModelContext<Self>) {
+        match self {
+            #[cfg(feature = "local_fs")]
+            Self::Local(m) => m.update(ctx, |m, ctx| m.add_viewer(view_id, ctx)),
+            Self::Remote(_) => {}
+        }
+    }
+
+    /// Undoes [`Self::add_viewer`].
+    pub fn remove_viewer(&self, view_id: EntityId, ctx: &mut ModelContext<Self>) {
+        match self {
+            #[cfg(feature = "local_fs")]
+            Self::Local(m) => m.update(ctx, |m, _| m.remove_viewer(view_id)),
+            Self::Remote(_) => {}
         }
     }
 }

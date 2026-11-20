@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use instant::Instant;
 use settings::Setting as _;
 use warpui::r#async::SpawnedFutureHandle;
-use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity as _};
+use warpui::{AppContext, Entity, EntityId, ModelContext, ModelHandle, SingletonEntity as _};
 
 use super::GitHubRepoEvent;
 use crate::code_review::git_repo_model::{GitRepoStatusEvent, GitRepoStatusModel};
@@ -12,13 +14,24 @@ use crate::report_if_error;
 use crate::terminal::local_shell::LocalShellState;
 use crate::terminal::session_settings::{GithubPrPromptChipDefaultValidation, SessionSettings};
 use crate::util::git::{
-    get_pr_for_branch, get_repository_info, is_gh_auth_error, is_gh_missing_error, PrInfo,
-    RepositoryInfo,
+    get_pr_for_branch, get_repository_info, is_gh_auth_error, is_gh_missing_error,
+    is_gh_rate_limit_error, PrInfo, RepositoryInfo,
 };
 
 const PR_INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
-const GITHUB_INFO_PERIODIC_REFRESH: Duration = Duration::from_secs(60);
 const REPOSITORY_INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the model checks whether a `gh` fetch is due. A check that finds
+/// nothing due, or nobody looking, runs no `gh` command.
+const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+/// How old PR info may get while someone can see it. Failed fetches of either
+/// kind are retried at this pace too.
+const PR_INFO_MAX_AGE: Duration = Duration::from_secs(60);
+/// How often a repository's name/owner, which almost never changes, is
+/// re-checked once a fetch has succeeded.
+const REPOSITORY_INFO_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+/// How long periodic fetches stop after GitHub says the account is over its
+/// API rate limit, instead of failing again every minute.
+const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(15 * 60);
 
 /// Per-repository model that owns the GitHub-sourced metadata lifecycle for a
 /// single repo — the values fetched through the (relatively expensive) `gh`
@@ -31,11 +44,16 @@ const REPOSITORY_INFO_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// While at least one strong `ModelHandle<GitHubRepoModel>` is alive, the model:
 ///   - tracks the current branch by subscribing to its sibling
 ///     [`GitRepoStatusModel`] for `MetadataChanged` events,
-///   - fetches `gh pr view` for the current branch on creation, on branch
-///     change, and on a periodic timer,
-///   - fetches `gh repo view` on creation and re-checks it on the periodic
-///     timer (independent of the branch), and
+///   - fetches `gh pr view` for the current branch on branch change and once
+///     it is older than [`PR_INFO_MAX_AGE`],
+///   - fetches `gh repo view` once and re-checks it every
+///     [`REPOSITORY_INFO_MAX_AGE`] (independent of the branch), and
 ///   - emits [`GitHubRepoEvent`] when the cached PR or repository info moves.
+///
+/// Every `gh` call spends the account's GitHub API quota (5,000 GraphQL
+/// requests an hour), and Clinch can hold one model per open worktree, so the
+/// periodic fetches run only while a registered viewer (see
+/// [`Self::add_viewer`]) is on screen, and pause after a rate-limit error.
 ///
 /// `repository_info` is intentionally NOT refreshed on branch change: the
 /// repo's name/owner does not depend on the checked-out branch, so a branch
@@ -57,7 +75,8 @@ pub struct LocalGitHubRepoModel {
     /// branch has no PR, or fetching is suppressed (gh missing/auth error).
     pr_info: Option<PrInfo>,
     /// Repository info (name/owner) returned by `gh repo view`. Branch-
-    /// independent; fetched on creation and re-checked on the periodic tick.
+    /// independent; fetched once and re-checked every
+    /// [`REPOSITORY_INFO_MAX_AGE`].
     repository_info: Option<RepositoryInfo>,
     /// Handle for the in-flight `gh pr view` fetch, if any. Aborted in `Drop`.
     /// Used to avoid overlapping PR-info fetches; branch changes abort the
@@ -66,9 +85,22 @@ pub struct LocalGitHubRepoModel {
     /// Handle for the in-flight `gh repo view` fetch, if any. Aborted in
     /// `Drop`. Used to avoid overlapping repository-info fetches.
     repository_info_abort_handle: Option<SpawnedFutureHandle>,
-    /// Handle for the pending periodic-refresh tick. Aborted in `Drop` so
-    /// the timer doesn't outlive the model.
-    periodic_refresh_handle: Option<SpawnedFutureHandle>,
+    /// Views showing this repo's GitHub info. While any are registered,
+    /// periodic fetches run only when one of them is on screen; with none
+    /// (e.g. on the remote server) they always run.
+    viewers: HashSet<EntityId>,
+    /// When the last `gh pr view` started. `None` makes the next check fetch.
+    pr_info_requested_at: Option<Instant>,
+    /// When the last `gh repo view` started.
+    repository_info_requested_at: Option<Instant>,
+    /// Whether any `gh repo view` has succeeded, which stretches its re-check
+    /// interval from [`PR_INFO_MAX_AGE`] to [`REPOSITORY_INFO_MAX_AGE`].
+    repository_info_loaded: bool,
+    /// Until when periodic fetches are paused after a rate-limit error.
+    rate_limited_until: Option<Instant>,
+    /// Handle for the pending refresh check. Aborted in `Drop` so the timer
+    /// doesn't outlive the model.
+    refresh_check_handle: Option<SpawnedFutureHandle>,
 }
 
 impl Entity for LocalGitHubRepoModel {
@@ -79,11 +111,11 @@ impl LocalGitHubRepoModel {
     /// Create a new per-repo GitHub-info model.
     ///
     /// Subscribes to `git_status` for `MetadataChanged` events to track the
-    /// current branch. Seeds `branch` from the sibling's current metadata
-    /// (if any) and kicks off an initial PR fetch when the branch is known.
-    /// Also schedules a periodic refresh so a previously-suppressed default
-    /// chip can recover after the user installs/authenticates `gh`, and kicks
-    /// off the one-shot `gh repo view` fetch.
+    /// current branch, and seeds `branch` from the sibling's current metadata
+    /// (if any). Fetching starts with a refresh check on the next turn, after
+    /// the caller has registered its view; the recurring checks also let a
+    /// previously-suppressed default chip recover after the user
+    /// installs/authenticates `gh`.
     pub(crate) fn new(
         repo_path: PathBuf,
         git_status: ModelHandle<GitRepoStatusModel>,
@@ -111,7 +143,10 @@ impl LocalGitHubRepoModel {
                     if let Some(handle) = me.refreshing_pr_info_abort_handle.take() {
                         handle.abort();
                     }
-                    me.refresh_pr_info(ctx);
+                    // Fetch the new branch's PR now if anyone can see it, or
+                    // at the first check that finds a viewer on screen.
+                    me.pr_info_requested_at = None;
+                    me.refresh_if_due(ctx);
                 }
             }
         });
@@ -124,36 +159,98 @@ impl LocalGitHubRepoModel {
             repository_info: None,
             refreshing_pr_info_abort_handle: None,
             repository_info_abort_handle: None,
-            periodic_refresh_handle: None,
+            viewers: HashSet::new(),
+            pr_info_requested_at: None,
+            repository_info_requested_at: None,
+            repository_info_loaded: false,
+            rate_limited_until: None,
+            refresh_check_handle: None,
         };
-
-        // Schedule periodic refresh of PR info and repository info.
-        // This is necessary to recover from transient `gh` command failures.
-        model.schedule_periodic_refresh(ctx);
-
-        // Fetch repository info which is branch-independent.
-        model.refresh_repository_info(ctx);
-
-        // Fetch PR info if the branch is known.
-        if model.branch.is_some() {
-            model.refresh_pr_info(ctx);
-        }
+        model.schedule_refresh_check(Duration::ZERO, ctx);
         model
     }
 
-    /// Schedules a periodic timer that refreshes PR info and repository info.
-    fn schedule_periodic_refresh(&mut self, ctx: &mut ModelContext<Self>) {
+    /// Registers a view that shows this repo's GitHub info. From then on,
+    /// periodic fetches run only while a registered view is on screen, so
+    /// background tabs don't spend the account's GitHub API quota; a view
+    /// that comes back on screen is refreshed within
+    /// [`REFRESH_CHECK_INTERVAL`].
+    pub fn add_viewer(&mut self, view_id: EntityId, ctx: &mut ModelContext<Self>) {
+        if self.viewers.insert(view_id) {
+            self.refresh_if_due(ctx);
+        }
+    }
+
+    /// Undoes [`Self::add_viewer`].
+    pub fn remove_viewer(&mut self, view_id: EntityId) {
+        self.viewers.remove(&view_id);
+    }
+
+    /// Runs [`Self::refresh_if_due`] after `delay`, then every
+    /// [`REFRESH_CHECK_INTERVAL`].
+    fn schedule_refresh_check(&mut self, delay: Duration, ctx: &mut ModelContext<Self>) {
         let handle = ctx.spawn(
-            async {
-                async_io::Timer::after(GITHUB_INFO_PERIODIC_REFRESH).await;
+            async move {
+                async_io::Timer::after(delay).await;
             },
             |me, _, ctx| {
-                me.refresh_pr_info(ctx);
-                me.refresh_repository_info(ctx);
-                me.schedule_periodic_refresh(ctx);
+                me.refresh_if_due(ctx);
+                me.schedule_refresh_check(REFRESH_CHECK_INTERVAL, ctx);
             },
         );
-        self.periodic_refresh_handle = Some(handle);
+        self.refresh_check_handle = Some(handle);
+    }
+
+    /// Starts whichever fetches are due, if periodic fetches may run now.
+    fn refresh_if_due(&mut self, ctx: &mut ModelContext<Self>) {
+        let now = Instant::now();
+        if !self.may_refresh_periodically(now, ctx) {
+            return;
+        }
+        if self.is_pr_info_due(now) {
+            self.refresh_pr_info(ctx);
+        }
+        if self.is_repository_info_due(now) {
+            self.refresh_repository_info(ctx);
+        }
+    }
+
+    /// Whether PR info is older than [`PR_INFO_MAX_AGE`] (or never fetched).
+    fn is_pr_info_due(&self, now: Instant) -> bool {
+        is_due(self.pr_info_requested_at, PR_INFO_MAX_AGE, now)
+    }
+
+    /// Whether repository info is older than [`REPOSITORY_INFO_MAX_AGE`], or
+    /// than [`PR_INFO_MAX_AGE`] until a fetch has succeeded.
+    fn is_repository_info_due(&self, now: Instant) -> bool {
+        let max_age = if self.repository_info_loaded {
+            REPOSITORY_INFO_MAX_AGE
+        } else {
+            PR_INFO_MAX_AGE
+        };
+        is_due(self.repository_info_requested_at, max_age, now)
+    }
+
+    /// Whether periodic fetches may run: GitHub is not rate-limiting the
+    /// account, and a registered viewer is on screen (or none is registered).
+    fn may_refresh_periodically(&self, now: Instant, ctx: &AppContext) -> bool {
+        if self.rate_limited_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        self.viewers.is_empty()
+            || self
+                .viewers
+                .iter()
+                .any(|&view_id| ctx.is_view_on_screen(view_id))
+    }
+
+    /// Pauses periodic fetches after GitHub refused one for the rate limit.
+    fn pause_for_rate_limit(&mut self) {
+        log::info!(
+            "GitHubRepoModel: GitHub API rate limit reached; pausing refreshes for {} minutes",
+            RATE_LIMIT_PAUSE.as_secs() / 60
+        );
+        self.rate_limited_until = Some(Instant::now() + RATE_LIMIT_PAUSE);
     }
 
     /// PR info for the current branch.
@@ -214,12 +311,12 @@ impl LocalGitHubRepoModel {
             },
         );
         self.refreshing_pr_info_abort_handle = Some(abort_handle);
+        self.pr_info_requested_at = Some(Instant::now());
     }
 
-    /// Fetch repository info (`gh repo view`). Branch-independent: kicked off
-    /// on creation and re-checked by the periodic timer on each tick. Never
-    /// called from the branch-change path, so switching branches does not
-    /// trigger a `gh repo view`.
+    /// Fetch repository info (`gh repo view`). Branch-independent: started by
+    /// [`Self::refresh_if_due`] only once it is due, so switching branches
+    /// never adds a `gh repo view`.
     pub fn refresh_repository_info(&mut self, ctx: &mut ModelContext<Self>) {
         // Guard against overlapping fetches.
         if self.repository_info_abort_handle.is_some() {
@@ -254,6 +351,7 @@ impl LocalGitHubRepoModel {
                 me.handle_repository_info_result(result, ctx);
             },
         ));
+        self.repository_info_requested_at = Some(Instant::now());
     }
 
     fn handle_repository_info_result(
@@ -263,6 +361,8 @@ impl LocalGitHubRepoModel {
     ) {
         match result {
             Ok(repository_info) => {
+                self.repository_info_loaded = true;
+                self.rate_limited_until = None;
                 if self.repository_info != repository_info {
                     self.repository_info = repository_info;
                     ctx.emit(GitHubRepoEvent::RepositoryInfoChanged);
@@ -270,6 +370,9 @@ impl LocalGitHubRepoModel {
             }
             Err(err) => {
                 log::debug!("GitHubRepoModel: repository info load failed: {err}");
+                if is_gh_rate_limit_error(&err.to_string()) {
+                    self.pause_for_rate_limit();
+                }
             }
         }
     }
@@ -282,6 +385,7 @@ impl LocalGitHubRepoModel {
     ) {
         match result {
             Ok(pr_info) => {
+                self.rate_limited_until = None;
                 Self::maybe_validate_github_pr_default(ctx);
                 // Only emit when the updated branch is still current.
                 if self.branch.as_deref() == Some(branch.as_str()) {
@@ -303,6 +407,8 @@ impl LocalGitHubRepoModel {
                         ctx.emit(GitHubRepoEvent::PrInfoChanged);
                     }
                     Self::maybe_suppress_github_pr_default(ctx);
+                } else if is_gh_rate_limit_error(&error_msg) {
+                    self.pause_for_rate_limit();
                 }
                 // On transient errors, keep existing PR info to avoid
                 // flashing the UI.
@@ -333,6 +439,11 @@ impl LocalGitHubRepoModel {
     }
 }
 
+/// Whether a fetch last started at `requested_at` is now older than `max_age`.
+fn is_due(requested_at: Option<Instant>, max_age: Duration, now: Instant) -> bool {
+    requested_at.is_none_or(|at| now.saturating_duration_since(at) >= max_age)
+}
+
 #[cfg(test)]
 impl LocalGitHubRepoModel {
     /// Inert constructor: no branch-tracking subscription, timers, or `gh`
@@ -347,7 +458,12 @@ impl LocalGitHubRepoModel {
             repository_info: None,
             refreshing_pr_info_abort_handle: None,
             repository_info_abort_handle: None,
-            periodic_refresh_handle: None,
+            viewers: HashSet::new(),
+            pr_info_requested_at: None,
+            repository_info_requested_at: None,
+            repository_info_loaded: false,
+            rate_limited_until: None,
+            refresh_check_handle: None,
         }
     }
 
@@ -382,7 +498,7 @@ impl Drop for LocalGitHubRepoModel {
         if let Some(h) = self.repository_info_abort_handle.take() {
             h.abort();
         }
-        if let Some(h) = self.periodic_refresh_handle.take() {
+        if let Some(h) = self.refresh_check_handle.take() {
             h.abort();
         }
     }

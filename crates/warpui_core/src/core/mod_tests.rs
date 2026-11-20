@@ -3136,6 +3136,34 @@ fn test_unmounted_view_render_is_deferred_until_remount() {
 }
 
 #[test]
+fn test_a_view_is_on_screen_only_while_its_last_frame_laid_it_out() {
+    App::test((), |mut app| async move {
+        let app = &mut app;
+        let GateFixture { parent, child, .. } = gate_fixture(app);
+        let child_id = child.id();
+        let on_screen = |app: &App| child.read(app, |_, ctx| ctx.is_view_on_screen(child_id));
+
+        parent.update(app, |_, ctx| ctx.notify());
+        assert!(on_screen(app), "the frame mounts the child");
+
+        parent.update(app, |parent, ctx| {
+            parent.show_child = false;
+            ctx.notify();
+        });
+        assert!(
+            !on_screen(app),
+            "a child its parent stopped rendering is off screen"
+        );
+
+        parent.update(app, |parent, ctx| {
+            parent.show_child = true;
+            ctx.notify();
+        });
+        assert!(on_screen(app), "rendering it again puts it back on screen");
+    });
+}
+
+#[test]
 fn test_gated_invalidations_are_not_reported_as_pending() {
     App::test((), |mut app| async move {
         let app = &mut app;

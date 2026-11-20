@@ -4788,6 +4788,26 @@ impl AppContext {
             .and_then(|window| window.focused_view)
     }
 
+    /// Whether `view_id` was laid out in its window's most recent frame, i.e.
+    /// whether it can be on screen right now. `false` for a view in a hidden
+    /// tab, a view that no longer exists, and a window that has not laid out
+    /// a frame yet or is in the middle of one.
+    pub fn is_view_on_screen(&self, view_id: EntityId) -> bool {
+        let Some(presenter) = self
+            .view_to_window
+            .get(&view_id)
+            .and_then(|window_id| self.presenters.get(window_id))
+        else {
+            return false;
+        };
+        let Ok(presenter) = presenter.try_borrow() else {
+            return false;
+        };
+        presenter
+            .mounted_views_last_frame()
+            .is_some_and(|mounted| mounted.contains(&view_id))
+    }
+
     /// The view that focus changes still waiting in the effect queue will leave focused in
     /// `window_id`, or `None` when no such change is queued.
     ///

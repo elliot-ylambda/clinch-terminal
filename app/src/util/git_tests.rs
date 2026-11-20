@@ -6,8 +6,8 @@ use tempfile::TempDir;
 
 use super::{
     detect_current_branch, detect_current_branch_display, get_pr_for_branch, is_gh_auth_error,
-    is_gh_missing_error, primary_worktree_root_sync, resolve_main_worktree_base_ref_sync,
-    worktree_roots_sync, RepositoryInfo,
+    is_gh_missing_error, is_gh_rate_limit_error, primary_worktree_root_sync,
+    resolve_main_worktree_base_ref_sync, worktree_roots_sync, RepositoryInfo,
 };
 
 /// Helper: run a git command inside the given repo directory.
@@ -466,6 +466,24 @@ fn detects_gh_auth_errors() {
         "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host"
     ));
     assert!(!is_gh_auth_error("no pull requests found for branch"));
+}
+
+#[test]
+fn detects_gh_rate_limit_errors() {
+    assert!(is_gh_rate_limit_error(
+        "gh command failed: GraphQL: API rate limit already exceeded for user ID 1."
+    ));
+    assert!(is_gh_rate_limit_error(
+        "gh command failed: HTTP 403: API rate limit exceeded for user ID 1."
+    ));
+    assert!(is_gh_rate_limit_error(
+        "gh command failed: You have exceeded a secondary rate limit."
+    ));
+
+    assert!(!is_gh_rate_limit_error(
+        "You are not logged in to any GitHub hosts"
+    ));
+    assert!(!is_gh_rate_limit_error("no pull requests found for branch"));
 }
 
 #[tokio::test]
