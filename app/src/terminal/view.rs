@@ -5643,6 +5643,8 @@ impl TerminalView {
         let Some(handle) = self.github_repo_model.take() else {
             return;
         };
+        let view_id = ctx.view_id();
+        handle.update(ctx, |model, ctx| model.remove_viewer(view_id, ctx));
 
         self.current_prompt.update(ctx, |prompt_type, ctx| {
             if let PromptType::Dynamic { prompt } = prompt_type {
@@ -5789,6 +5791,8 @@ impl TerminalView {
                 .update(ctx, |model, ctx| model.subscribe_github_repo(&repo, ctx));
             match result {
                 Ok(handle) => {
+                    let view_id = ctx.view_id();
+                    handle.update(ctx, |model, ctx| model.add_viewer(view_id, ctx));
                     let weak_for_prompt = handle.downgrade();
                     let weak_for_context = handle.downgrade();
                     self.github_repo_model = Some(handle);

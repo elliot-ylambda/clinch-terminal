@@ -6380,6 +6380,8 @@ impl CodeReviewView {
                 return;
             }
         };
+        let view_id = ctx.view_id();
+        handle.update(ctx, |model, ctx| model.add_viewer(view_id, ctx));
         ctx.subscribe_to_model(&handle, |me, _, event, ctx| match event {
             GitHubRepoEvent::PrInfoChanged => {
                 me.update_git_operations_ui(ctx);
@@ -6398,6 +6400,8 @@ impl CodeReviewView {
 
     fn unsubscribe_from_github_repo_model(&mut self, ctx: &mut ViewContext<Self>) {
         if let Some(handle) = self.github_repo_model.take() {
+            let view_id = ctx.view_id();
+            handle.update(ctx, |model, ctx| model.remove_viewer(view_id, ctx));
             ctx.unsubscribe_to_model(&handle);
         }
     }

@@ -1045,6 +1045,13 @@ pub fn is_gh_auth_error(error_msg: &str) -> bool {
         || lower.contains("gh auth login")
 }
 
+/// Heuristic check for GitHub refusing a `gh` call because the account is
+/// over an API rate limit, primary or secondary. Retrying before the limit
+/// resets only fails again.
+pub fn is_gh_rate_limit_error(error_msg: &str) -> bool {
+    error_msg.to_lowercase().contains("rate limit")
+}
+
 /// Heuristic check for errors caused by `gh` not being executable from `PATH`.
 pub fn is_gh_missing_error(error_msg: &str) -> bool {
     let lower = error_msg.to_lowercase();
