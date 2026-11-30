@@ -877,7 +877,7 @@ where
                         .map(|parts| parts.join(";").trim().to_owned());
                     if let Ok(body) = body {
                         if !body.is_empty() {
-                            log::info!("Received OSC 9 notification: {}", body);
+                            log::debug!("Received OSC 9 notification: {}", body);
                             self.handler.pluggable_notification(None, body);
                             return;
                         }
@@ -1012,7 +1012,7 @@ where
                         })
                         .unwrap_or_default();
                     if !body.is_empty() {
-                        log::info!(
+                        log::debug!(
                             "Received OSC 777 notification: title={:?}, body={}",
                             title,
                             body
