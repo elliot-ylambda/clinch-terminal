@@ -182,6 +182,33 @@ pub fn establish_ro_connection(database_url: &str) -> Result<SqliteConnection> {
     establish_connection(database_url, true)
 }
 
+/// One read-only connection per database, shared by every pane.
+///
+/// Each terminal pane used to open two read-only connections of its own (its input and its
+/// next-command model) and hold them for the pane's life: about 200 connections, each with its own
+/// file handles and page cache, for a window full of agent tabs (2026-11-30: 205 handles on
+/// `warp.sqlite`). Their reads are short history lookups made off the main thread, so one
+/// connection behind a lock serves them all. It closes when the last pane holding it closes.
+pub fn shared_ro_connection(
+    database_url: &str,
+) -> Option<std::sync::Arc<parking_lot::Mutex<SqliteConnection>>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock, Weak};
+
+    type Shared = Weak<parking_lot::Mutex<SqliteConnection>>;
+    static CONNECTIONS: OnceLock<parking_lot::Mutex<HashMap<String, Shared>>> = OnceLock::new();
+
+    let mut connections = CONNECTIONS.get_or_init(Default::default).lock();
+    if let Some(conn) = connections.get(database_url).and_then(Weak::upgrade) {
+        return Some(conn);
+    }
+    let conn = Arc::new(parking_lot::Mutex::new(
+        establish_ro_connection(database_url).ok()?,
+    ));
+    connections.insert(database_url.to_owned(), Arc::downgrade(&conn));
+    Some(conn)
+}
+
 fn establish_connection(database_url: &str, read_only: bool) -> Result<SqliteConnection> {
     let full_database_url = if read_only {
         &format!("file:{database_url}?mode=ro")
