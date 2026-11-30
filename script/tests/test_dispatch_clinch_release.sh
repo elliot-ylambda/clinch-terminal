@@ -449,7 +449,7 @@ grep -Fq "Locally built, verified, signed, and published $VERSION" \
 [[ -f "$TMP/published" ]]
 
 reset_state
-if run_release_tty 'PUBLISH wrong' > "$TMP/wrong-confirm.out" 2>&1; then
+if run_release_tty 'PUBLISH wrong' CLINCH_RELEASE_CONFIRM=1 > "$TMP/wrong-confirm.out" 2>&1; then
   echo "FAIL: incorrect remote-staging confirmation was accepted" >&2
   exit 1
 fi
@@ -513,7 +513,7 @@ grep -Fq 'is not newer than' "$TMP/stale.out"
 assert_no_remote_mutation
 
 reset_state
-if run_release < /dev/null > "$TMP/noninteractive.out" 2>&1; then
+if run_release CLINCH_RELEASE_CONFIRM=1 < /dev/null > "$TMP/noninteractive.out" 2>&1; then
   echo "FAIL: noninteractive publication was accepted" >&2
   exit 1
 fi
@@ -685,7 +685,7 @@ if run_release MAKE_FAIL_ON=_verify > "$TMP/native-layout-cache.out" 2>&1; then
   exit 1
 fi
 : > "$TMP/ops.log"
-if run_release UNIVERSAL=1 < /dev/null > "$TMP/layout-change.out" 2>&1; then
+if run_release UNIVERSAL=1 CLINCH_RELEASE_CONFIRM=1 < /dev/null > "$TMP/layout-change.out" 2>&1; then
   echo "FAIL: noninteractive universal publication was accepted" >&2
   exit 1
 fi
@@ -693,5 +693,12 @@ grep -Fq 'make release-check' "$TMP/ops.log"
 grep -Fq "make _verify VERSION=$VERSION UPDATE_SEQUENCE=$SEQUENCE UNIVERSAL=1" \
   "$TMP/ops.log"
 ! grep -Fq 'from phase initialized' "$TMP/layout-change.out"
+
+# `make release` publishes without a typed confirmation unless CLINCH_RELEASE_CONFIRM=1.
+reset_state
+run_release < /dev/null > "$TMP/unattended.out" 2>&1
+grep -Fq "Publishing $VERSION at ${COMMIT:0:12} now" "$TMP/unattended.out"
+grep -Fq "Locally built, verified, signed, and published $VERSION" "$TMP/unattended.out"
+[[ -f "$TMP/published" ]]
 
 echo "PASS"

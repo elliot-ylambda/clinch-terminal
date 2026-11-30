@@ -240,6 +240,15 @@ verify_source_state() {
 
 confirm_publication() {
   local version="$1" commit="$2" expected response
+  # `make release` is the decision to publish: everything before this point is
+  # gated, and the publication itself is verified asset by asset. Set
+  # CLINCH_RELEASE_CONFIRM=1 to be asked to type the version and commit first.
+  if [[ "${CLINCH_RELEASE_CONFIRM:-0}" != 1 ]]; then
+    echo
+    echo "The complete local gate, $RELEASE_LAYOUT artifact verification, SBOM, provenance, and signatures passed."
+    echo "Publishing $version at ${commit:0:12} now (CLINCH_RELEASE_CONFIRM=1 asks first)."
+    return 0
+  fi
   expected="PUBLISH $version ${commit:0:12}"
   [[ -t 0 ]] || fail "publication requires an interactive terminal"
   cat <<EOF

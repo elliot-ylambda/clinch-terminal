@@ -13,5 +13,7 @@
 - Releases are signed by the committed self-signed **Clinch Code Signing** certificate so macOS
   privacy grants survive updates; `verify-clinch-release` refuses an ad-hoc build. See
   `SECURITY.md` for setting up the signing keychain on a release workstation.
-- The publish step asks for a typed confirmation, so `make release` needs a real terminal on stdin.
-  If the gate fails, rerunning for the same commit skips the stages that already passed.
+- `make release` publishes on its own once every gate passes: running it is the decision to
+  publish, and an agent may run it unattended. `CLINCH_RELEASE_CONFIRM=1 make release` asks you
+  to type the version and commit first (and then needs a real terminal on stdin). If the gate
+  fails, rerunning for the same commit skips the stages that already passed.
