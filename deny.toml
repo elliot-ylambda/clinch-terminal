@@ -1,6 +1,10 @@
 [advisories]
 git-fetch-with-cli = true
 ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained (no vulnerability, no safe upgrade). It reaches the tree only through ashpd -> zbus, the Linux desktop portal used by computer_use; the macOS build does not compile it (cargo tree -i zvariant --target aarch64-apple-darwin is empty). Revisit when ashpd moves off zbus 5." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained; same Linux-only ashpd -> zbus path as zvariant (RUSTSEC-2026-0370)." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained; same Linux-only ashpd -> zbus path as zvariant (RUSTSEC-2026-0370)." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via hpke -> x25519-dalek, managed secrets) is affected only when built with nightly Rust and run on an AVX-512 CPU (runtime backend selection). Clinch builds on stable (rust-toolchain.toml) and ships Apple Silicon only. The fix is 5.1.0, which needs x25519-dalek 3 and an hpke release on it." },
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, but considered to be complete." },
     { id = "RUSTSEC-2024-0388", reason = "derivative is unmaintained; we should try to find an alternative." },
     { id = "RUSTSEC-2024-0425", reason = "get-size is unmaintained; we should try to find an alternative." },
