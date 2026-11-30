@@ -2043,6 +2043,7 @@ pub(crate) fn initialize_app(
     {
         ctx.add_singleton_model(LocalShellState::new);
         ctx.add_singleton_model(system::SystemInfo::new);
+        ctx.add_singleton_model(system::MemoryGuard::new);
     }
 
     // `IapManager` drives gcloud-based IAP token refresh for staging builds.

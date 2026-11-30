@@ -89,6 +89,18 @@ define_settings_group!(ClinchSettings, settings: [
         toml_path: "clinch.sessions.sleep_idle_after_hours",
         description: "Put Claude Code and Codex tabs to sleep after this many hours without use, to free memory. A tab that is working, waiting on you, or on screen never sleeps. 0 turns this off.",
     },
+    // On 2026-11-30 one agent-run Python process grew to 36.5 GB on a 36 GB Mac and the machine
+    // panicked. The largest legitimate processes seen were a 4.8 GB Node build and a 3.4 GB Claude
+    // Code session, so 8 GB leaves headroom for real work and stops a runaway about a minute in.
+    memory_guard_limit_gb: ClinchMemoryGuardLimitGb {
+        type: u32,
+        default: 8,
+        supported_platforms: SupportedPlatforms::MAC,
+        sync_to_cloud: SyncToCloud::Never,
+        private: false,
+        toml_path: "clinch.memory_guard.limit_gb",
+        description: "Stop any process started from a Clinch tab, such as a script an agent runs, once it uses more than this many GB of memory, so one runaway cannot freeze the Mac. 0 turns this off.",
+    },
     agent_conversation_finder_agent: AgentConversationFinderAgent {
         type: String,
         default: "all".to_string(),

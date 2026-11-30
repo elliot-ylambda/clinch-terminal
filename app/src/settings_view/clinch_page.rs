@@ -38,9 +38,9 @@ use crate::remote_control::{RemoteControlService, RemoteControlStatus, RemoteCon
 use crate::report_if_error;
 use crate::settings::{
     AutoCreateWorktreesForNewTabs, CliAgentAutoContinueOnLimitReset, CliAgentUsageSettings,
-    ClinchAutomaticUpdateCheck, ClinchContinueSessionsAfterRestart, ClinchSettings,
-    ClinchSleepIdleAgentTabsAfterHours, LocalControlMode, LocalControlSettings, NewTabChatView,
-    RemoveUnusedWorktrees, ShowCliAgentPlanLimits,
+    ClinchAutomaticUpdateCheck, ClinchContinueSessionsAfterRestart, ClinchMemoryGuardLimitGb,
+    ClinchSettings, ClinchSleepIdleAgentTabsAfterHours, LocalControlMode, LocalControlSettings,
+    NewTabChatView, RemoveUnusedWorktrees, ShowCliAgentPlanLimits,
 };
 use crate::terminal::session_settings::{NotificationsSettings, SessionSettings};
 use crate::ui_components::icons::Icon;
@@ -133,6 +133,8 @@ pub enum ClinchSettingsPageAction {
     ContinueSessionsAfterRestart,
     /// Hours without use after which an agent tab sleeps; zero turns that off.
     SleepIdleAgentTabsAfter(u32),
+    /// The memory a process started from a tab may use before it is stopped; zero is off.
+    MemoryGuardLimit(u32),
     AutomaticUpdateCheck,
     #[cfg(feature = "local_fs")]
     RemoteControlToggle,
@@ -222,6 +224,12 @@ impl ClinchSettingsPageView {
             .is_supported_on_current_platform()
         {
             usage_widgets.push(Box::new(SleepIdleAgentTabsWidget::default()));
+        }
+        if ClinchSettings::as_ref(ctx)
+            .memory_guard_limit_gb
+            .is_supported_on_current_platform()
+        {
+            usage_widgets.push(Box::new(MemoryGuardLimitWidget::default()));
         }
         if CliAgentUsageSettings::as_ref(ctx)
             .show_plan_limits
@@ -453,6 +461,13 @@ impl TypedActionView for ClinchSettingsPageView {
                     report_if_error!(settings
                         .sleep_idle_agent_tabs_after_hours
                         .set_value(hours, ctx));
+                });
+                ctx.notify();
+            }
+            ClinchSettingsPageAction::MemoryGuardLimit(gb) => {
+                let gb = *gb;
+                ClinchSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.memory_guard_limit_gb.set_value(gb, ctx));
                 });
                 ctx.notify();
             }
@@ -2226,6 +2241,92 @@ impl SettingsWidget for SleepIdleAgentTabsWidget {
                 .finish(),
             Some(
                 "A Claude Code or Codex tab you haven't used for this long stops its agent to                  free memory. The tab stays in the list with a moon, and opening it or sending                  to it picks the conversation up again. A session that is working, waiting on                  you, or on screen never sleeps."
+                    .into(),
+            ),
+        )
+    }
+}
+
+/// The choices for the memory guard, in GB. Zero is "Off".
+pub(super) const MEMORY_GUARD_GB_CHOICES: [u32; 5] = [0, 4, 8, 12, 16];
+
+pub(super) fn memory_guard_choice_label(gb: u32) -> String {
+    match gb {
+        0 => "Off".to_owned(),
+        gb => format!("{gb} GB"),
+    }
+}
+
+struct MemoryGuardLimitWidget {
+    radio_state: RadioButtonStateHandle,
+    radio_buttons_states: Vec<MouseStateHandle>,
+}
+
+impl Default for MemoryGuardLimitWidget {
+    fn default() -> Self {
+        Self {
+            radio_state: Default::default(),
+            radio_buttons_states: MEMORY_GUARD_GB_CHOICES
+                .iter()
+                .map(|_| Default::default())
+                .collect(),
+        }
+    }
+}
+
+impl SettingsWidget for MemoryGuardLimitWidget {
+    type View = ClinchSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "clinch memory guard limit runaway process kill stop ram freeze crash agent script"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let gb = *ClinchSettings::as_ref(app).memory_guard_limit_gb;
+        // A value set by hand in the settings file shows no choice as selected.
+        let selected = MEMORY_GUARD_GB_CHOICES
+            .iter()
+            .position(|choice| *choice == gb);
+        render_body_item::<ClinchSettingsPageAction>(
+            "Stop a process that uses more memory than".into(),
+            None,
+            LocalOnlyIconState::for_setting(
+                ClinchMemoryGuardLimitGb::storage_key(),
+                ClinchMemoryGuardLimitGb::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .radio_buttons(
+                    self.radio_buttons_states.clone(),
+                    MEMORY_GUARD_GB_CHOICES
+                        .iter()
+                        .map(|gb| RadioButtonItem::text(memory_guard_choice_label(*gb)))
+                        .collect(),
+                    self.radio_state.clone(),
+                    selected,
+                    appearance.ui_font_size(),
+                    RadioButtonLayout::Row,
+                )
+                .on_change(Rc::new(move |ctx, _, index| {
+                    if let Some(gb) = index.and_then(|index| MEMORY_GUARD_GB_CHOICES.get(index)) {
+                        ctx.dispatch_typed_action(ClinchSettingsPageAction::MemoryGuardLimit(*gb));
+                    }
+                }))
+                .build()
+                .finish(),
+            Some(
+                "Any process started from a Clinch tab, such as a script a Claude Code or Codex \
+                 session runs, is stopped once it uses this much memory, and Clinch tells you \
+                 which one and where. Processes outside Clinch are never touched."
                     .into(),
             ),
         )
