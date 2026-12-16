@@ -1525,16 +1525,20 @@ impl LocalDiffStateModel {
         repo_path: PathBuf,
         include_base_branch: bool,
     ) -> Result<DiffMetadata> {
-        // Detect the main branch name first
-        let main_branch_name = detect_main_branch(&repo_path).await?;
-        let current_branch_name = detect_current_branch(&repo_path).await?;
-
-        log::debug!("[GIT OPERATION] local.rs load_metadata_for_repo git rev-parse HEAD");
-        let has_head_commit = run_git_command(&repo_path, &["rev-parse", "HEAD"])
-            .await
-            .is_ok();
-
-        let diff_against_head = diff_metadata_against_head(&repo_path).await?;
+        // Share the status budget with the git chips. Release it before
+        // looking up the base branch, which can involve a network fetch.
+        let (main_branch_name, current_branch_name, has_head_commit, diff_against_head) =
+            crate::code_review::git_metadata::read(async {
+                let main = detect_main_branch(&repo_path).await?;
+                let current = detect_current_branch(&repo_path).await?;
+                log::debug!("[GIT OPERATION] local.rs load_metadata_for_repo git rev-parse HEAD");
+                let has_head = run_git_command(&repo_path, &["rev-parse", "HEAD"])
+                    .await
+                    .is_ok();
+                let diff = diff_metadata_against_head(&repo_path).await?;
+                Ok((main, current, has_head, diff))
+            })
+            .await?;
         let diff_against_base_branch = if include_base_branch {
             Some(Self::diff_metadata_against_specific_branch(&repo_path, &main_branch_name).await?)
         } else {

@@ -8,6 +8,7 @@ pub mod editor_state;
 pub(crate) mod find_model;
 pub(crate) mod git_actions;
 pub(crate) mod git_dialog;
+mod git_metadata;
 pub mod git_repo_model;
 mod git_repo_models;
 pub mod github_repo_model;

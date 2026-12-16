@@ -238,6 +238,10 @@ impl LocalGitRepoStatusModel {
     /// but only computes the HEAD (uncommitted) stats since that's all the git
     /// chip needs.
     async fn load_metadata(repo_path: PathBuf) -> anyhow::Result<GitStatusMetadata> {
+        crate::code_review::git_metadata::read(Self::scan_metadata(repo_path)).await
+    }
+
+    async fn scan_metadata(repo_path: PathBuf) -> anyhow::Result<GitStatusMetadata> {
         // Detect main branch.
         let main_branch_name = detect_main_branch(&repo_path).await?;
         // Detect current branch (using the display variant so detached HEAD
