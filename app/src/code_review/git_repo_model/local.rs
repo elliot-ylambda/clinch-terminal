@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_channel::Sender;
@@ -25,6 +27,7 @@ pub struct LocalGitRepoStatusModel {
     subscriber_id: Option<SubscriberId>,
     metadata: Option<GitStatusMetadata>,
     computing_metadata_abort_handle: Option<SpawnedFutureHandle>,
+    refresh_requested: Arc<AtomicBool>,
 }
 
 impl Entity for LocalGitRepoStatusModel {
@@ -45,6 +48,7 @@ impl LocalGitRepoStatusModel {
             subscriber_id: None,
             metadata: None,
             computing_metadata_abort_handle: None,
+            refresh_requested: Arc::default(),
         };
 
         // Kick off initial metadata computation.
@@ -116,14 +120,21 @@ impl LocalGitRepoStatusModel {
     /// events that may have changed git state (block completed, agent file
     /// edits, etc.).
     pub fn refresh_metadata(&mut self, ctx: &mut ModelContext<Self>) {
-        if let Some(handle) = self.computing_metadata_abort_handle.take() {
-            handle.abort();
+        if self.computing_metadata_abort_handle.is_some() {
+            // Keep our place in the shared queue. A change during a scan
+            // needs one more read, regardless of how many tabs request it.
+            self.refresh_requested.store(true, Ordering::Release);
+            return;
         }
-        let repo_path_buf = self.repo_path.clone();
         self.computing_metadata_abort_handle = Some(ctx.spawn(
-            async move { Self::load_metadata(repo_path_buf).await },
+            Self::load_metadata(self.repo_path.clone(), self.refresh_requested.clone()),
             |me, result, ctx| {
-                me.handle_metadata_result(result, ctx);
+                me.computing_metadata_abort_handle = None;
+                if me.refresh_requested.load(Ordering::Acquire) {
+                    me.refresh_metadata(ctx);
+                } else {
+                    me.handle_metadata_result(result, ctx);
+                }
             },
         ));
     }
@@ -237,8 +248,17 @@ impl LocalGitRepoStatusModel {
     /// This reuses logic extracted from `DiffStateModel::load_metadata_for_repo`
     /// but only computes the HEAD (uncommitted) stats since that's all the git
     /// chip needs.
-    async fn load_metadata(repo_path: PathBuf) -> anyhow::Result<GitStatusMetadata> {
-        crate::code_review::git_metadata::read(Self::scan_metadata(repo_path)).await
+    async fn load_metadata(
+        repo_path: PathBuf,
+        refresh_requested: Arc<AtomicBool>,
+    ) -> anyhow::Result<GitStatusMetadata> {
+        crate::code_review::git_metadata::read(async {
+            // Everything requested while waiting for a slot is covered by
+            // this scan. Only later invalidations need a trailing read.
+            refresh_requested.swap(false, Ordering::AcqRel);
+            Self::scan_metadata(repo_path).await
+        })
+        .await
     }
 
     async fn scan_metadata(repo_path: PathBuf) -> anyhow::Result<GitStatusMetadata> {
@@ -273,6 +293,7 @@ impl LocalGitRepoStatusModel {
             subscriber_id: None,
             metadata,
             computing_metadata_abort_handle: None,
+            refresh_requested: Arc::default(),
         }
     }
 

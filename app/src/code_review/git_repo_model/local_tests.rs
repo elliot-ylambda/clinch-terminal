@@ -76,7 +76,7 @@ async fn concurrent_worktrees_keep_their_own_branch_and_all_changes() -> anyhow:
         repo.worktree(&name, &path, None)?;
         fs::write(path.join("tracked.txt"), "new\n")?;
         fs::write(path.join("untracked.txt"), "line\n".repeat(i))?;
-        reads.push(LocalGitRepoStatusModel::load_metadata(path));
+        reads.push(LocalGitRepoStatusModel::load_metadata(path, Arc::default()));
     }
     for (i, result) in futures::future::join_all(reads)
         .await
@@ -90,4 +90,78 @@ async fn concurrent_worktrees_keep_their_own_branch_and_all_changes() -> anyhow:
         assert_eq!(data.stats_against_head.total_deletions, 1);
     }
     Ok(())
+}
+
+#[test]
+fn refresh_burst_keeps_one_queued_read_and_observes_the_latest_files() {
+    use repo_metadata::DirectoryWatcher;
+    use warp_util::standardized_path::StandardizedPath;
+    use warpui::App;
+
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let repo = git2::Repository::init(&path).unwrap();
+        let author = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &author,
+            &author,
+            "Baseline",
+            &repo.find_tree(tree).unwrap(),
+            &[],
+        )
+        .unwrap();
+        let watcher = app.add_singleton_model(DirectoryWatcher::new_for_testing);
+        let repository = watcher.update(&mut app, |watcher, ctx| {
+            watcher
+                .add_directory(
+                    StandardizedPath::from_local_canonicalized(&path).unwrap(),
+                    ctx,
+                )
+                .unwrap()
+        });
+        let model = app.add_model(move |_| LocalGitRepoStatusModel::new_for_test(repository, None));
+        let first = model.update(&mut app, |model, ctx| {
+            model.repo_path = path.clone();
+            model.refresh_metadata(ctx);
+            let id = model
+                .computing_metadata_abort_handle
+                .as_ref()
+                .unwrap()
+                .future_id();
+            std::fs::write(path.join("new.txt"), "added\n").unwrap();
+            for _ in 0..51 {
+                model.refresh_metadata(ctx);
+                assert_eq!(
+                    model
+                        .computing_metadata_abort_handle
+                        .as_ref()
+                        .unwrap()
+                        .future_id(),
+                    id
+                );
+            }
+            ctx.await_spawned_future(id)
+        });
+        first.await;
+        // If the scan started before the edit, finish the one trailing read.
+        let trailing = model.update(&mut app, |model, ctx| {
+            model
+                .computing_metadata_abort_handle
+                .as_ref()
+                .map(|h| ctx.await_spawned_future(h.future_id()))
+        });
+        if let Some(trailing) = trailing {
+            trailing.await;
+        }
+        model.read(&app, |model, _| {
+            assert!(model.computing_metadata_abort_handle.is_none());
+            assert_eq!(
+                model.metadata().unwrap().stats_against_head.files_changed,
+                1
+            );
+        });
+    });
 }
