@@ -322,6 +322,18 @@ fn setup_runs_in_the_worktree_and_knows_the_main_checkout() {
     );
 }
 
+#[test]
+fn a_setup_script_is_only_for_the_checkout_at_its_exact_path() {
+    let scripts = TempDir::new().unwrap();
+    let script = scripts.path().join("Users/me/work/project");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "").unwrap();
+    let find = |primary| setup_script(scripts.path(), Path::new(primary));
+    assert_eq!(find("/Users/me/work/project"), Some(script.clone()));
+    assert_eq!(find("/Users/me/downloads/project"), None);
+    assert_eq!(find("/Users/me/work"), None, "a folder is not a script");
+}
+
 #[cfg(unix)]
 #[test]
 fn setup_that_takes_too_long_is_ended_with_everything_it_started() {
