@@ -7,11 +7,13 @@
 //!
 //! Even that takes a few seconds, and what the project needs before work can start, such as
 //! installing dependencies, takes longer. So once a new tab has its worktree, the next one is made
-//! ready in the background: a spare, which the next new tab takes at once. If there is an
-//! executable `~/.clinch/worktree-setup/<repo>`, named like the main checkout's folder, it runs in
-//! the spare first, with the main checkout's path in `CLINCH_MAIN_CHECKOUT`. It is the user's own
-//! file, never one from the repository, so opening a project runs nothing the project brought. It
-//! may run again in a worktree it already set up.
+//! ready in the background: a spare, which the next new tab takes at once. If the user has a setup
+//! script for the main checkout, it runs in the spare first, with the main checkout's path in
+//! `CLINCH_MAIN_CHECKOUT`. The script for `/Users/me/project` is
+//! `~/.clinch/worktree-setup/Users/me/project`: the whole path, so it never runs for another project
+//! whose folder has the same name. It is the user's own file, never one from the repository, so
+//! opening a project runs nothing the project brought. It may run again in a worktree it already set
+//! up.
 //!
 //! Switching never recurses into submodules, whatever the repository's `submodule.recurse` says:
 //! submodules a worktree never checked out stay that way, as in a new worktree, and checked-out
@@ -817,7 +819,8 @@ async fn prepare_spare(
 ) -> Result<PreparedWorktree> {
     let primary = repository.primary.clone();
     let prepared = prepare_worktree(repository, in_use, reserved).await?;
-    if let Some(script) = setup_script(&primary) {
+    let scripts = warp_core::paths::data_dir().join("worktree-setup");
+    if let Some(script) = setup_script(&scripts, &primary) {
         run_setup(&script, &primary, &prepared.path, SETUP_TIMEOUT).await;
     }
     // Free to take from here on.
@@ -825,11 +828,14 @@ async fn prepare_spare(
     Ok(prepared)
 }
 
-/// The user's script for setting up worktrees of the repository at `primary`, if there is one.
-fn setup_script(primary: &Path) -> Option<PathBuf> {
-    let script = warp_core::paths::data_dir()
-        .join("worktree-setup")
-        .join(primary.file_name()?);
+/// The user's script in `scripts` for setting up worktrees of the main checkout at exactly
+/// `primary`, if there is one.
+fn setup_script(scripts: &Path, primary: &Path) -> Option<PathBuf> {
+    let from_root: PathBuf = primary
+        .components()
+        .filter(|part| matches!(part, std::path::Component::Normal(_)))
+        .collect();
+    let script = scripts.join(from_root);
     script.is_file().then_some(script)
 }
 

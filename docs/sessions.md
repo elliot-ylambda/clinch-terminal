@@ -88,7 +88,8 @@ A new tab in a Git project gets a worktree of its own. After it does, Clinch get
 in the background, so the next new tab doesn't wait for it.
 
 If a fresh worktree of the project needs setting up, such as installing dependencies, put the steps
-in an executable script at `~/.clinch/worktree-setup/<project folder name>`. Clinch runs it in the
-worktree it is getting ready, with the main checkout's path in `CLINCH_MAIN_CHECKOUT`. It may run
-again in a worktree it already set up, and it is ended after 8 minutes. Clinch never runs a setup
-script that comes from the project itself.
+in an executable script under `~/.clinch/worktree-setup`, at the full path of the project's main
+checkout. For a project in `/Users/me/project`, that is `~/.clinch/worktree-setup/Users/me/project`.
+Clinch runs it in the worktree it is getting ready, with the main checkout's path in
+`CLINCH_MAIN_CHECKOUT`. It may run again in a worktree it already set up, and it is ended after 8
+minutes. Clinch never runs a setup script that comes from the project itself.
