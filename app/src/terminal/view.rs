@@ -2740,6 +2740,9 @@ pub struct TerminalView {
     /// When a deferred agent start was released; readiness reports `starting`
     /// until the agent takes over the terminal.
     deferred_agent_started_at: Option<Instant>,
+    /// Where the shell of a pane that opened asleep will start. Until it does, nothing else knows
+    /// which folder, and so which project, the pane belongs to.
+    folder_without_shell: Option<PathBuf>,
     /// Set while this pane's agent is asleep, on its way there, or waking. See `agent_sleep.rs`.
     agent_sleep: Option<agent_sleep::AgentSleep>,
     /// Bumped whenever `agent_sleep` changes, so a timer from an earlier change does nothing.
@@ -4928,6 +4931,7 @@ impl TerminalView {
             agent_command_stalled: false,
             deferred_agent_started_at: None,
             agent_sleep: None,
+            folder_without_shell: None,
             agent_sleep_generation: 0,
             agent_sleep_wake_mouse_state: Default::default(),
             agent_last_active_at: Instant::now(),
@@ -5729,8 +5733,13 @@ impl TerminalView {
         self.current_repo_path.is_some() && self.ai_input_model.as_ref(ctx).is_ai_input_enabled()
     }
 
-    /// Returns whether this terminal view should subscribe to git status updates.
+    /// Returns whether this terminal view should subscribe to git status updates. An asleep pane
+    /// costs nothing, so its repository isn't read or watched on its behalf, and its row goes
+    /// without PR and diff badges until it wakes.
     fn should_subscribe_to_git_status(&self, ctx: &AppContext) -> bool {
+        if self.agent_is_asleep() {
+            return false;
+        }
         self.needs_git_status_for_chip_ui(ctx) || self.needs_git_status_for_agent_context(ctx)
     }
 
@@ -8425,7 +8434,18 @@ impl TerminalView {
             .map(|s| s.shell().shell_type())
     }
 
+    /// Tells a pane whose shell waits for it to wake which folder that shell will start in.
+    pub(crate) fn set_folder_without_shell(&mut self, folder: Option<PathBuf>) {
+        self.folder_without_shell = folder;
+    }
+
     pub fn active_session_path_if_local<C: ModelAsRef>(&self, ctx: &C) -> Option<PathBuf> {
+        if self.active_block_session_id().is_none() {
+            return self
+                .folder_without_shell
+                .clone()
+                .filter(|path| path.is_dir());
+        }
         if self.active_session_is_local(ctx) == Some(true) {
             self.active_block_metadata
                 .as_ref()
@@ -24701,6 +24721,10 @@ impl TerminalView {
             .as_ref()
             .and_then(BlockMetadata::current_working_directory)
             .map(|pwd| pwd.to_string())
+            .or_else(|| {
+                let folder = self.folder_without_shell.as_ref()?;
+                Some(folder.to_string_lossy().into_owned())
+            })
     }
 
     pub fn pwd_if_local(&self, ctx: &AppContext) -> Option<String> {

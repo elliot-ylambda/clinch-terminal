@@ -210,9 +210,14 @@ impl DeferredAgentHooks {
             };
             manager_handle.update(ctx, |terminal_manager, ctx| {
                 terminal_manager
-                    .as_any()
-                    .downcast_ref::<local_tty::TerminalManager>()
-                    .map(|manager| run(manager, ctx))
+                    .as_any_mut()
+                    .downcast_mut::<local_tty::TerminalManager>()
+                    .map(|manager| {
+                        // Whether the pane wakes or becomes a plain terminal, it needs the shell
+                        // it did without while asleep.
+                        manager.start_held_shell(ctx);
+                        run(manager, ctx)
+                    })
                     .unwrap_or_default()
             })
         }
@@ -1732,6 +1737,8 @@ impl PaneGroup {
                     .cwd
                     .map(PathBuf::from)
                     .filter(|path| path.is_dir());
+                #[cfg(feature = "local_tty")]
+                let asleep_folder = startup_directory.clone();
                 let restored_local_cwd_fallback = startup_directory
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned());
@@ -1809,9 +1816,10 @@ impl PaneGroup {
                 )
                 .with_restored_local_cwd_fallback(restored_local_cwd_fallback);
 
-                // The shell starts now. The agent doesn't: its resume command waits until the
-                // tab is opened or something is sent to it, unless a restart cut it off mid-turn,
-                // in which case the restore queue starts it and tells it to carry on.
+                // The agent doesn't start now: its resume command waits until the tab is woken or
+                // something is sent to it, unless a restart cut it off mid-turn, in which case the
+                // restore queue starts it and tells it to carry on. A pane that opens asleep
+                // doesn't start its shell either, so it runs nothing at all until then.
                 #[cfg(feature = "local_tty")]
                 {
                     if let Some(on_restore_command) = on_restore_command {
@@ -1847,6 +1855,19 @@ impl PaneGroup {
                                     ctx,
                                 );
                             });
+                            if terminal.as_ref(ctx).agent_is_asleep() {
+                                manager_handle.update(ctx, |terminal_manager, _| {
+                                    if let Some(manager) = terminal_manager
+                                        .as_any_mut()
+                                        .downcast_mut::<local_tty::TerminalManager>(
+                                    ) {
+                                        manager.hold_shell();
+                                    }
+                                });
+                                terminal.update(ctx, |view, _| {
+                                    view.set_folder_without_shell(asleep_folder);
+                                });
+                            }
                         }
                     }
                 }

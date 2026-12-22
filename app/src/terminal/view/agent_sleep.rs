@@ -242,6 +242,7 @@ impl TerminalView {
         // Its tab menu, a message or a Wake button starts it now, rather than the restore queue.
         self.background_agent_restore = false;
         self.agent_sleep_generation = self.agent_sleep_generation.wrapping_add(1);
+        self.update_git_status_subscription(ctx);
         ctx.notify();
     }
 
@@ -469,6 +470,7 @@ impl TerminalView {
             phase: AgentSleepPhase::Waking,
         });
         self.agent_sleep_generation = self.agent_sleep_generation.wrapping_add(1);
+        self.update_git_status_subscription(ctx);
         // Whatever was typed before this is not the user taking the pane over from the resume
         // command.
         self.agent_restore_input_baseline = self.coordination_user_input_epoch;

@@ -594,6 +594,26 @@ fn an_asleep_tab_keeps_the_name_its_agent_gave_the_conversation() {
     });
 }
 
+/// A pane that opens asleep has no shell to say where it is, and its project still has to be known.
+#[test]
+fn a_pane_without_a_shell_knows_the_folder_its_shell_will_start_in() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        let folder = tempfile::tempdir().unwrap();
+        terminal.update(&mut app, |view, ctx| {
+            view.active_block_metadata = None;
+            assert_eq!(view.pwd(), None);
+            assert_eq!(view.pwd_if_local(ctx), None);
+
+            view.set_folder_without_shell(Some(folder.path().to_path_buf()));
+            let expected = folder.path().to_string_lossy().into_owned();
+            assert_eq!(view.pwd(), Some(expected.clone()));
+            assert_eq!(view.pwd_if_local(ctx), Some(expected));
+        });
+    });
+}
+
 #[test]
 fn every_reason_has_its_own_name_and_explanation() {
     let all = [
