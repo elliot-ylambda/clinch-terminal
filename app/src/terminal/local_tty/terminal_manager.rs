@@ -127,6 +127,22 @@ fn should_skip_sharer_op(is_ambient_session: bool, op: &CrdtOperation) -> bool {
     is_ambient_session && matches!(op, CrdtOperation::UpdateSelections(_))
 }
 
+/// Starts a terminal's shell once which shell to run is known.
+type StartShell = Box<
+    dyn FnOnce(&mut TerminalManager, &mut ModelContext<Box<dyn crate::terminal::TerminalManager>>),
+>;
+
+/// Whether an asleep pane is keeping its shell from starting. A shell costs little by itself, but
+/// once it reports its folder the app watches that folder's repository, so a pane nobody is using
+/// has none until it wakes.
+enum ShellHold {
+    /// The shell starts, or has started, as soon as it can.
+    None,
+    /// The shell waits for `TerminalManager::start_held_shell`. It holds how to start it once that
+    /// is known.
+    Held(Option<StartShell>),
+}
+
 /// The TerminalManager is responsible for
 /// - creating the terminal model
 /// - starting the local PTY
@@ -140,6 +156,7 @@ pub struct TerminalManager {
     /// This is an `Option` so that we can take ownership of the inner
     /// `JoinHandle` in `TerminalManager::drop`.
     event_loop_handle: Option<JoinHandle<()>>,
+    shell_hold: ShellHold,
     model: Arc<FairMutex<TerminalModel>>,
     view: ViewHandle<TerminalView>,
 
@@ -202,7 +219,7 @@ impl TerminalManager {
             if let Err(e) = join_handle.join() {
                 log::error!("Failed to join event loop handle {e:?}");
             }
-        } else {
+        } else if matches!(self.shell_hold, ShellHold::None) {
             log::error!("No event loop handle to join when dropping terminal manager.")
         }
 
@@ -812,6 +829,7 @@ impl TerminalManager {
             event_loop_tx: Arc::new(Mutex::new(event_loop_tx)),
             model,
             event_loop_handle: None,
+            shell_hold: ShellHold::None,
             view,
             #[cfg(unix)]
             terminal_attributes_poller: None,
@@ -848,17 +866,23 @@ impl TerminalManager {
                         return;
                     };
 
-                    terminal_manager.on_shell_determined(
-                        startup_directory,
-                        env_vars,
-                        user_default_shell_unsupported_banner_model_handle,
-                        #[cfg(windows)]
-                        event_loop_tx_clone,
-                        event_loop_rx,
-                        channel_event_proxy,
-                        shell_starter_source,
-                        ctx,
-                    )
+                    let start: StartShell = Box::new(move |terminal_manager, ctx| {
+                        terminal_manager.on_shell_determined(
+                            startup_directory,
+                            env_vars,
+                            user_default_shell_unsupported_banner_model_handle,
+                            #[cfg(windows)]
+                            event_loop_tx_clone,
+                            event_loop_rx,
+                            channel_event_proxy,
+                            shell_starter_source,
+                            ctx,
+                        )
+                    });
+                    match &mut terminal_manager.shell_hold {
+                        ShellHold::Held(held) => *held = Some(start),
+                        ShellHold::None => start(terminal_manager, ctx),
+                    }
                 },
             );
 
@@ -866,6 +890,34 @@ impl TerminalManager {
         });
 
         terminal_manager_model
+    }
+
+    /// Keeps this terminal's shell from starting until `start_held_shell`. For a pane that opens
+    /// asleep: call it right after creating the terminal, before the shell can have started.
+    pub fn hold_shell(&mut self) {
+        if self.event_loop_handle.is_none() && matches!(self.shell_hold, ShellHold::None) {
+            self.shell_hold = ShellHold::Held(None);
+        }
+    }
+
+    /// Starts the shell `hold_shell` kept back, if it did. Not before this returns: waking a pane
+    /// calls it from inside an update of the pane's view, which starting a shell updates too.
+    pub fn start_held_shell(
+        &mut self,
+        ctx: &mut ModelContext<Box<dyn crate::terminal::TerminalManager>>,
+    ) {
+        if let ShellHold::Held(Some(start)) =
+            std::mem::replace(&mut self.shell_hold, ShellHold::None)
+        {
+            ctx.spawn(async {}, move |terminal_manager, (), ctx| {
+                if let Some(terminal_manager) =
+                    crate::terminal::TerminalManager::as_any_mut(terminal_manager.as_mut())
+                        .downcast_mut::<TerminalManager>()
+                {
+                    start(terminal_manager, ctx);
+                }
+            });
+        }
     }
 
     /// Callback invoked upon determining the shell to be spawned when starting the event loop.
