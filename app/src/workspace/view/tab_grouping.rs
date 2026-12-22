@@ -516,6 +516,12 @@ impl Workspace {
         idx.max(self.pinned_boundary_index(tabs))
     }
 
+    /// Returns the slot of the first member of `group_id`, where a tab goes to be at the top of
+    /// it. `None` when the group has no members.
+    pub(super) fn first_index_in_group(&self, group_id: TabGroupId) -> Option<usize> {
+        group_member_indices(&self.tabs, group_id).next()
+    }
+
     /// Returns the slot just past the last member of `group_id`, suitable as
     /// an insert/move target that keeps the group contiguous. `None` when the
     /// group has no members.
