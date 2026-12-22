@@ -245,6 +245,104 @@ fn worktrees_holding_work_or_in_use_are_not_reused() {
 }
 
 #[test]
+fn a_new_tab_takes_the_spare_with_what_its_setup_made_on_the_newest_main() {
+    let fixture = Fixture::new();
+    let spare = block_on(prepare_spare(
+        fixture.repository.clone(),
+        FoldersInUse::default(),
+        HashSet::new(),
+    ))
+    .unwrap();
+    std::fs::create_dir(spare.path.join("node_modules")).unwrap();
+    // `main` moves on while the spare waits.
+    git(
+        fixture.primary(),
+        &["commit", "--quiet", "--allow-empty", "-m", "second"],
+    );
+
+    let claim = |in_use: &FoldersInUse| {
+        block_on(claim_spare(
+            &fixture.repository,
+            &spare.path,
+            in_use,
+            &HashSet::new(),
+        ))
+    };
+    claim(&FoldersInUse::new([spare.path.clone()])).expect_err("a pane is in it");
+
+    let prepared = claim(&FoldersInUse::default()).unwrap();
+    assert_eq!(prepared.path, canonical(spare.path.clone()));
+    assert_ne!(prepared.branch, spare.branch);
+    assert!(prepared.path.join("node_modules").is_dir());
+    assert_eq!(
+        git(&prepared.path, &["rev-parse", "HEAD"]),
+        git(fixture.primary(), &["rev-parse", "main"])
+    );
+    claim(&FoldersInUse::default()).expect_err("the first tab has it");
+}
+
+#[test]
+fn a_spare_holding_work_is_left_alone() {
+    let fixture = Fixture::new();
+    let spare = fixture.prepare(&[]);
+    std::fs::write(spare.path.join("README.md"), "changed\n").unwrap();
+    block_on(claim_spare(
+        &fixture.repository,
+        &spare.path,
+        &FoldersInUse::default(),
+        &HashSet::new(),
+    ))
+    .expect_err("it has changes");
+    assert_eq!(current_branch(&spare.path), spare.branch);
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_runs_in_the_worktree_and_knows_the_main_checkout() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new();
+    let worktree = fixture.prepare(&[]);
+    let script = fixture._dir.path().join("setup");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ncp \"$CLINCH_MAIN_CHECKOUT/.env\" copied.env\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    block_on(run_setup(
+        &script,
+        fixture.primary(),
+        &worktree.path,
+        SETUP_TIMEOUT,
+    ));
+    assert_eq!(
+        std::fs::read_to_string(worktree.path.join("copied.env")).unwrap(),
+        "KEY=1\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_that_takes_too_long_is_ended_with_everything_it_started() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new();
+    let worktree = fixture.prepare(&[]);
+    let script = fixture._dir.path().join("setup");
+    std::fs::write(&script, "#!/bin/sh\n(sleep 2; touch late) &\nwait\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    block_on(run_setup(
+        &script,
+        fixture.primary(),
+        &worktree.path,
+        Duration::from_millis(300),
+    ));
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(!worktree.path.join("late").exists());
+}
+
+#[test]
 fn a_worktree_another_new_tab_just_took_is_not_reused() {
     let fixture = Fixture::new();
     let first = block_on(prepare_worktree(

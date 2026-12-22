@@ -5,6 +5,14 @@
 //! there is one, switching it to a new branch from the base and keeping its dependencies and build
 //! caches. Worktrees left unused for a week are removed, apart from a few kept for new tabs.
 //!
+//! Even that takes a few seconds, and what the project needs before work can start, such as
+//! installing dependencies, takes longer. So once a new tab has its worktree, the next one is made
+//! ready in the background: a spare, which the next new tab takes at once. If there is an
+//! executable `~/.clinch/worktree-setup/<repo>`, named like the main checkout's folder, it runs in
+//! the spare first, with the main checkout's path in `CLINCH_MAIN_CHECKOUT`. It is the user's own
+//! file, never one from the repository, so opening a project runs nothing the project brought. It
+//! may run again in a worktree it already set up.
+//!
 //! Switching never recurses into submodules, whatever the repository's `submodule.recurse` says:
 //! submodules a worktree never checked out stay that way, as in a new worktree, and checked-out
 //! ones are moved to the base's commits only when they already hold them, so no fetch is needed.
@@ -18,7 +26,7 @@
 //! Removing one also needs each of its ignored files to be one that can be made again: something
 //! in a dependency or build folder, or a copy of the same file in the main checkout.
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -48,6 +56,11 @@ pub(crate) const REMOVE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// and it lapses after a while should the tab never get that far.
 const TAKEN_MARKER: &str = "clinch-taken";
 const TAKEN_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long after a new tab got its worktree the next spare is made, so the two don't compete.
+const SPARE_AFTER: Duration = Duration::from_secs(20);
+/// How long setting up a spare may take. Shorter than [`TAKEN_FOR`], which keeps other tabs away
+/// from it meanwhile.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 /// The most worktrees a new tab checks before making a new one instead.
 const MAX_REUSE_CANDIDATES: usize = 6;
 /// Ignored folders that installs and builds make again.
@@ -759,6 +772,114 @@ pub(crate) async fn prepare_worktree(
     })
 }
 
+/// Gives a new tab the spare worktree at `path`, on a new branch from the base as it is now.
+/// Unlike [`prepare_worktree`] it doesn't list what runs where, which is most of the wait: Clinch
+/// made this worktree for a tab moments or hours ago and has shown it to nobody. Says why not when
+/// it has been put to use since.
+async fn claim_spare(
+    repository: &Repository,
+    path: &Path,
+    in_use: &FoldersInUse,
+    reserved: &HashSet<String>,
+) -> Result<PreparedWorktree, String> {
+    let started = Instant::now();
+    let path = canonical(path.to_path_buf());
+    if in_use.covers(&path) {
+        return Err("a pane works in it".to_owned());
+    }
+    let (base, worktrees) = futures::join!(
+        base_branch(&repository.primary),
+        managed_worktrees(repository)
+    );
+    let base = base.ok_or_else(|| "the repository has no main branch".to_owned())?;
+    let worktrees = worktrees.map_err(|err| format!("{err:#}"))?;
+    let spare = worktrees
+        .iter()
+        .find(|worktree| worktree.path == path)
+        .ok_or_else(|| "it is gone".to_owned())?;
+    let branch = new_branch_name(repository, &worktrees, reserved)
+        .await
+        .map_err(|err| format!("{err:#}"))?;
+    let prepared = reuse(spare, &branch, &base).await?;
+    log::info!(
+        "gave a new tab the spare worktree {} in {:.1?}",
+        prepared.path.display(),
+        started.elapsed()
+    );
+    Ok(prepared)
+}
+
+/// Makes a worktree of `repository` ready for a tab nobody has opened yet, and sets it up.
+async fn prepare_spare(
+    repository: Repository,
+    in_use: FoldersInUse,
+    reserved: HashSet<String>,
+) -> Result<PreparedWorktree> {
+    let primary = repository.primary.clone();
+    let prepared = prepare_worktree(repository, in_use, reserved).await?;
+    if let Some(script) = setup_script(&primary) {
+        run_setup(&script, &primary, &prepared.path, SETUP_TIMEOUT).await;
+    }
+    // Free to take from here on.
+    release_taken_worktree(&prepared.path);
+    Ok(prepared)
+}
+
+/// The user's script for setting up worktrees of the repository at `primary`, if there is one.
+fn setup_script(primary: &Path) -> Option<PathBuf> {
+    let script = warp_core::paths::data_dir()
+        .join("worktree-setup")
+        .join(primary.file_name()?);
+    script.is_file().then_some(script)
+}
+
+/// Runs the setup script in `worktree`. A spare whose setup failed is still a good worktree, just
+/// not one with everything in place. After `timeout`, the script and what it started, such as an
+/// install, are ended, so nothing still writes to the worktree once a tab has it.
+async fn run_setup(script: &Path, primary: &Path, worktree: &Path, timeout: Duration) {
+    let started = Instant::now();
+    let child = command::r#async::Command::new_with_process_group(script)
+        .current_dir(worktree)
+        .env("CLINCH_MAIN_CHECKOUT", primary)
+        .stdin(command::Stdio::null())
+        .stdout(command::Stdio::null())
+        .stderr(command::Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => {
+            log::warn!("could not run {}: {err}", script.display());
+            return;
+        }
+    };
+    #[cfg(unix)]
+    let group = nix::unistd::Pid::from_raw(child.id() as i32);
+    let run = async { child.status().await.map_err(|err| err.to_string()) };
+    let timeout = async {
+        async_io::Timer::after(timeout).await;
+        // The script hasn't been waited for yet, so its group can't be anyone else's.
+        #[cfg(unix)]
+        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        Err("it took too long".to_owned())
+    };
+    match futures_lite::future::or(run, timeout).await {
+        Ok(status) if status.success() => log::info!(
+            "set up the worktree {} in {:.1?}",
+            worktree.display(),
+            started.elapsed()
+        ),
+        Ok(status) => log::warn!(
+            "setting up the worktree {} failed: {status}",
+            worktree.display()
+        ),
+        Err(err) => log::warn!(
+            "could not set up the worktree {}: {err}",
+            worktree.display()
+        ),
+    }
+}
+
 /// Takes the unused `worktree` and switches it to a new `branch` from `base`, if it still holds
 /// nothing of its own. Otherwise says why not.
 async fn reuse(
@@ -1110,6 +1231,10 @@ fn primary_checkout_of(worktree: &Path) -> Option<PathBuf> {
 pub(crate) struct ManagedWorktreesModel {
     /// Branch names handed to new tabs, which may not exist in Git yet.
     reserved: HashSet<String>,
+    /// The worktree kept ready for the next new tab of each repository.
+    spares: HashMap<Repository, PathBuf>,
+    /// Repositories whose next spare is on its way.
+    preparing_spares: HashSet<Repository>,
     /// Never touches Git: unit tests run with the user's real home folder.
     inert: bool,
 }
@@ -1133,6 +1258,8 @@ impl ManagedWorktreesModel {
         Self::clean_up_after(FIRST_CLEANUP_AFTER, ctx);
         Self {
             reserved: HashSet::new(),
+            spares: HashMap::new(),
+            preparing_spares: HashSet::new(),
             inert: false,
         }
     }
@@ -1142,6 +1269,8 @@ impl ManagedWorktreesModel {
     pub(crate) fn new_for_test() -> Self {
         Self {
             reserved: HashSet::new(),
+            spares: HashMap::new(),
+            preparing_spares: HashSet::new(),
             inert: true,
         }
     }
@@ -1161,16 +1290,56 @@ impl ManagedWorktreesModel {
         ctx.spawn(async {}, move |me, (), ctx| {
             let in_use = folders_in_use(ctx);
             let reserved = me.reserved.clone();
+            let spare = me.spares.remove(&repository);
+            let for_next_tab = repository.clone();
             ctx.spawn(
-                prepare_worktree(repository, in_use, reserved),
+                async move {
+                    if let Some(spare) = spare {
+                        match claim_spare(&repository, &spare, &in_use, &reserved).await {
+                            Ok(prepared) => return Ok(prepared),
+                            Err(reason) => log::info!(
+                                "did not use the spare worktree {}: {reason}",
+                                spare.display()
+                            ),
+                        }
+                    }
+                    prepare_worktree(repository, in_use, reserved).await
+                },
                 move |me, result, ctx| {
                     if let Ok(prepared) = &result {
                         me.reserved.insert(prepared.branch.clone());
+                        me.prepare_next_spare(for_next_tab, ctx);
                     }
                     ctx.emit(ManagedWorktreesEvent::Prepared {
                         terminal_view_id,
                         result: result.map_err(|err| format!("{err:#}")),
                     });
+                },
+            );
+        });
+    }
+
+    /// Makes a spare of `repository` for the next new tab, a little later.
+    fn prepare_next_spare(&mut self, repository: Repository, ctx: &mut ModelContext<Self>) {
+        if self.spares.contains_key(&repository)
+            || !self.preparing_spares.insert(repository.clone())
+        {
+            return;
+        }
+        ctx.spawn(Timer::after(SPARE_AFTER), move |me, _, ctx| {
+            let in_use = folders_in_use(ctx);
+            let reserved = me.reserved.clone();
+            ctx.spawn(
+                prepare_spare(repository.clone(), in_use, reserved),
+                move |me, result, _| {
+                    me.preparing_spares.remove(&repository);
+                    match result {
+                        Ok(prepared) => {
+                            me.reserved.insert(prepared.branch);
+                            me.spares.insert(repository, prepared.path);
+                        }
+                        Err(err) => log::warn!("could not make a spare worktree: {err:#}"),
+                    }
                 },
             );
         });
