@@ -20,6 +20,9 @@ use crate::local_control::resolver::{
     normalize_opaque_pane_targets, validate_action_params, validate_action_target,
 };
 
+/// How long recording the workspace waits for more changes to take in at once.
+const CAPTURE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// WarpUI model that executes already-authenticated local-control actions.
 pub struct LocalControlBridge {
     pub(super) instance_id: Option<InstanceId>,
@@ -27,6 +30,8 @@ pub struct LocalControlBridge {
     observation: Option<super::observation::ObservationService>,
     observing_models: bool,
     observed_views: std::collections::HashSet<warpui::EntityId>,
+    /// A recording of the workspace is due; see [`Self::capture_soon`].
+    capture_scheduled: bool,
 }
 
 pub(super) enum BridgeReply {
@@ -61,6 +66,7 @@ impl LocalControlBridge {
             observation: None,
             observing_models: false,
             observed_views: Default::default(),
+            capture_scheduled: false,
         }
     }
 
@@ -77,7 +83,7 @@ impl LocalControlBridge {
                 CLIAgentSessionsModelEvent::Started { .. } => "agent.started",
                 CLIAgentSessionsModelEvent::Ended { .. } => "agent.ended",
                 CLIAgentSessionsModelEvent::StatusChanged { .. } => "agent.status",
-                _ => { bridge.capture(None, ctx); return; }
+                _ => { bridge.capture_soon(ctx); return; }
             };
             let (conversation_id, provider, status) = match event {
                 CLIAgentSessionsModelEvent::Started { conversation_id, agent, .. }
@@ -90,7 +96,7 @@ impl LocalControlBridge {
                 "conversation_id": conversation_id, "native_provider": provider, "status": status})), ctx);
         });
         ctx.observe(&crate::WorkspaceRegistry::handle(ctx), |bridge, _, ctx| {
-            bridge.capture(None, ctx)
+            bridge.capture_soon(ctx)
         });
     }
 
@@ -120,6 +126,23 @@ impl LocalControlBridge {
         self.observation = None;
     }
 
+    /// Records the workspace shortly, once for however many changes arrive meanwhile. A window with
+    /// many tabs reports several a second, and each capture walks every one of them. An agent
+    /// starting, ending or changing status is still recorded as it happens.
+    fn capture_soon(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.capture_scheduled || self.observation.is_none() {
+            return;
+        }
+        self.capture_scheduled = true;
+        ctx.spawn(
+            warpui::r#async::Timer::after(CAPTURE_DELAY),
+            |bridge, _, ctx| {
+                bridge.capture_scheduled = false;
+                bridge.capture(None, ctx);
+            },
+        );
+    }
+
     fn capture(&mut self, signal: Option<serde_json::Value>, ctx: &mut ModelContext<Self>) {
         let Some(instance) = self.instance_id.as_ref() else {
             return;
@@ -135,7 +158,7 @@ impl LocalControlBridge {
                 continue;
             };
             if self.observed_views.insert(parent.id()) {
-                ctx.subscribe_to_view(&parent, |bridge, _, _, ctx| bridge.capture(None, ctx));
+                ctx.subscribe_to_view(&parent, |bridge, _, _, ctx| bridge.capture_soon(ctx));
             }
             let workspaces = parent
                 .as_ref(ctx)
@@ -144,9 +167,7 @@ impl LocalControlBridge {
                 .collect::<Vec<_>>();
             for workspace in workspaces {
                 if self.observed_views.insert(workspace.id()) {
-                    ctx.subscribe_to_view(&workspace, |bridge, _, _, ctx| {
-                        bridge.capture(None, ctx)
-                    });
+                    ctx.subscribe_to_view(&workspace, |bridge, _, _, ctx| bridge.capture_soon(ctx));
                 }
             }
         }

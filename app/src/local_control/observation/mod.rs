@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ::local_control::agents::{
     AgentEventsParams, AgentInboxAckParams, AgentInboxParams, AgentReadParams, AgentRole,
-    AgentScope,
 };
 use ::local_control::{Action, ActionKind, ControlError, ErrorCode, InstanceId};
 use serde_json::{json, Value};
@@ -279,13 +278,13 @@ pub(super) fn capture(
     signal: Option<Value>,
     ctx: &AppContext,
 ) -> Result<Observation, ControlError> {
-    let snapshot = super::agents::snapshot(instance, &AgentScope::default(), ctx)?;
+    let snapshot = super::agents::snapshot_without_readiness(instance, ctx)?;
     let agents = snapshot
         .agents
         .into_iter()
         .map(|entry| {
             let mut data = compact_agent(entry.data);
-            // Readiness changes can be sampled by other metadata events, but are not a replay guarantee.
+            // The snapshot leaves readiness unchecked, so these say nothing.
             for key in [
                 "input_revision",
                 "ready",

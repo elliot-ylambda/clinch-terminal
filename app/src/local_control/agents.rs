@@ -142,6 +142,25 @@ pub(super) fn snapshot(
     scope: &AgentScope,
     ctx: &AppContext,
 ) -> Result<Snapshot, ControlError> {
+    snapshot_with(instance, scope, true, ctx)
+}
+
+/// A snapshot without whether each agent can take a message now: `ready`, `unavailable_reason`,
+/// `input_revision` and what follows from them. Working those out reads every agent's screen, and
+/// recording, which runs whenever anything changes, leaves them out.
+pub(super) fn snapshot_without_readiness(
+    instance: &InstanceId,
+    ctx: &AppContext,
+) -> Result<Snapshot, ControlError> {
+    snapshot_with(instance, &AgentScope::default(), false, ctx)
+}
+
+fn snapshot_with(
+    instance: &InstanceId,
+    scope: &AgentScope,
+    with_readiness: bool,
+    ctx: &AppContext,
+) -> Result<Snapshot, ControlError> {
     let mut windows = Vec::new();
     let mut agents = Vec::new();
     let mut all_panes = Vec::new();
@@ -291,8 +310,11 @@ pub(super) fn snapshot(
                                         }
                                     }
                                 };
-                                let (revision, unavailable) =
-                                    terminal_ref.local_control_agent_readiness(ctx);
+                                let (revision, unavailable) = if with_readiness {
+                                    terminal_ref.local_control_agent_readiness(ctx)
+                                } else {
+                                    (String::new(), Some("not_checked"))
+                                };
                                 let background = session.background_work();
                                 let data = json!({
                                     "agent_id": agent_id, "provider": provider_name, "conversation_id": conversation_id,

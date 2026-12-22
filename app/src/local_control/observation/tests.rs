@@ -1,3 +1,5 @@
+use ::local_control::agents::AgentScope;
+
 use super::*;
 fn events(after: Option<String>) -> AgentEventsParams {
     AgentEventsParams {
