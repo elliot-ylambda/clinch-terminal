@@ -57,6 +57,10 @@ does not start until you press **Wake**, on its row in the tab list or on the ca
 something sends to it. An asleep tab shows a moon. This keeps a launch from starting dozens of
 agents you may not use; an idle Claude Code session holds about 700 MB.
 
+A tab that opens asleep runs nothing at all: no agent, no shell, and no Git or GitHub checks, so its
+row has no PR or diff badge until you wake it. A tab that falls asleep while Clinch runs keeps only
+its idle shell, until the next launch.
+
 ## Sleeping tabs
 
 A Claude Code or Codex tab you are not using can sleep while Clinch runs, too. Clinch stops the
@@ -68,6 +72,7 @@ restart does, so the conversation picks up where it stopped.
 - Wake one with the **Wake** button on its row, which leaves you where you are, or on the card
   over the tab, which shows the agent and the tab's title. Going to an asleep tab doesn't wake it,
   and it takes no typing until it's awake.
+- Wake a whole section with **Wake all** on its header, which shows while anything in it is asleep.
 - Tabs you have not used for a day (24 hours) sleep on their own. Change the time or turn this
   off with **Settings → Clinch → Put idle sessions to sleep after**.
 - A session never sleeps while it is working, waiting on you, running a background shell, monitor
@@ -76,3 +81,14 @@ restart does, so the conversation picks up where it stopped.
 
 More implementation detail is in
 [tools/agent-resume/README.md](../tools/agent-resume/README.md).
+
+## New tabs in a project
+
+A new tab in a Git project gets a worktree of its own. After it does, Clinch gets the next one ready
+in the background, so the next new tab doesn't wait for it.
+
+If a fresh worktree of the project needs setting up, such as installing dependencies, put the steps
+in an executable script at `~/.clinch/worktree-setup/<project folder name>`. Clinch runs it in the
+worktree it is getting ready, with the main checkout's path in `CLINCH_MAIN_CHECKOUT`. It may run
+again in a worktree it already set up, and it is ended after 8 minutes. Clinch never runs a setup
+script that comes from the project itself.
