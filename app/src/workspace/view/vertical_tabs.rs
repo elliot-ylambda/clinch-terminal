@@ -394,6 +394,7 @@ struct TabGroupMouseStates {
     add: MouseStateHandle,
     kebab: MouseStateHandle,
     close: MouseStateHandle,
+    wake: MouseStateHandle,
 }
 
 #[derive(Clone, Default)]
@@ -2189,6 +2190,7 @@ fn render_bookmarked_sessions(
                 None,
                 None,
                 None,
+                false,
                 app,
             ));
 
@@ -3528,6 +3530,7 @@ fn render_section_header(
     rename_editor: Option<&ViewHandle<EditorView>>,
     section_color: Option<ColorU>,
     collapsed_needs_count: Option<usize>,
+    has_asleep_agent: bool,
     app: &AppContext,
 ) -> Box<dyn Element> {
     let appearance = Appearance::as_ref(app);
@@ -3584,6 +3587,17 @@ fn render_section_header(
             .with_color(tokens.text_3)
             .finish(),
     };
+
+    // Beside the count rather than at the right edge, so it stays put when the buttons there
+    // appear on hover.
+    let wake_button = group_id.filter(|_| has_asleep_agent).map(|group_id| {
+        render_wake_button(
+            "Wake all",
+            WorkspaceAction::WakeTabGroup(group_id),
+            mouse_states.wake.clone(),
+            appearance,
+        )
+    });
 
     let action_buttons =
         if show_action_buttons && matches!(kind, SectionHeaderKind::BookmarkedSessions) {
@@ -3659,6 +3673,7 @@ fn render_section_header(
                     .with_children(section_dot)
                     .with_child(Shrinkable::new(1., title_element).finish())
                     .with_child(count_element)
+                    .with_children(wake_button)
                     .finish(),
             )
             .finish(),
@@ -3823,6 +3838,7 @@ fn render_grouped_tab_container(
             rename_editor.as_ref(),
             section_color,
             Some(collapsed_needs_count),
+            workspace.tab_group_has_asleep_agent(group.id, app),
             app,
         ));
 
@@ -4032,18 +4048,34 @@ fn render_row_wake_button(
     mouse_state: MouseStateHandle,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
+    let button = render_wake_button(
+        "Wake",
+        WorkspaceAction::WakePane(locator),
+        mouse_state,
+        appearance,
+    );
+    SavePosition::new(button, &vtab_row_wake_position_id(locator)).finish()
+}
+
+/// The Wake button on an asleep row, and on the header of a section with asleep rows.
+fn render_wake_button(
+    label: &'static str,
+    action: WorkspaceAction,
+    mouse_state: MouseStateHandle,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let tokens = *appearance.tokens();
     let font_family = appearance.ui_font_family();
     // Outlined in the accent so it reads as a button, the same color as the Wake button on the
     // card over the tab, and filled in on hover.
-    let button = Hoverable::new(mouse_state, move |state| {
+    Hoverable::new(mouse_state, move |state| {
         let (background, text) = if state.is_hovered() {
             (tokens.accent, tokens.text_on_accent)
         } else {
             (tokens.accent_soft, tokens.accent)
         };
         Container::new(
-            Text::new_inline("Wake", font_family, ROW_WAKE_BUTTON_SIZE)
+            Text::new_inline(label, font_family, ROW_WAKE_BUTTON_SIZE)
                 .with_style(Properties::default().weight(Weight::Medium))
                 .with_color(text)
                 .finish(),
@@ -4056,9 +4088,8 @@ fn render_row_wake_button(
         .finish()
     })
     .with_cursor(Cursor::PointingHand)
-    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::WakePane(locator)))
-    .finish();
-    SavePosition::new(button, &vtab_row_wake_position_id(locator)).finish()
+    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+    .finish()
 }
 
 fn is_restoring(state: Option<RestoreState>) -> bool {

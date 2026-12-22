@@ -615,6 +615,9 @@ pub enum WorkspaceAction {
     /// Start one asleep pane's agent again, from the Wake button on its row in the tab list. The
     /// tab is not selected: waking a session is not the same as going to it.
     WakePane(PaneViewLocator),
+    /// Start every asleep agent in a section, from the Wake button on its header. The tab on
+    /// screen stays where it is.
+    WakeTabGroup(TabGroupId),
     /// Put every idle agent tab to sleep, in this project or in every project.
     SleepIdleTabs {
         every_project: bool,
@@ -1235,6 +1238,7 @@ impl WorkspaceAction {
             | SleepTab(_)
             | WakeTab(_)
             | WakePane(_)
+            | WakeTabGroup(_)
             | SleepIdleTabs { .. }
             | FocusPane(..)
             | ShiftSelectTabRange { .. }

@@ -9,12 +9,13 @@ use std::time::Duration;
 use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
 
-use super::Workspace;
+use super::{group_member_indices, Workspace};
 use crate::pane_group::PaneGroup;
 use crate::settings::ClinchSettings;
 use crate::terminal::view::agent_sleep::SleepBlocker;
 use crate::terminal::TerminalView;
 use crate::view_components::DismissibleToast;
+use crate::workspace::tab_group::TabGroupId;
 use crate::workspace::{PaneViewLocator, WorkspaceRegistry};
 
 /// How often each project looks for agent tabs that have been idle long enough to sleep.
@@ -191,6 +192,37 @@ impl Workspace {
             return 0;
         };
         wake_agents(&group, ctx)
+    }
+
+    /// Wakes every asleep agent in a section. Returns how many it started.
+    pub(crate) fn wake_tab_group(
+        &mut self,
+        group_id: TabGroupId,
+        ctx: &mut ViewContext<Self>,
+    ) -> usize {
+        let members: Vec<usize> = group_member_indices(&self.tabs, group_id).collect();
+        members
+            .into_iter()
+            .map(|index| self.wake_tab(index, ctx))
+            .sum()
+    }
+
+    /// Whether any agent in a section is asleep, so its header offers to wake them.
+    pub(super) fn tab_group_has_asleep_agent(
+        &self,
+        group_id: TabGroupId,
+        app: &AppContext,
+    ) -> bool {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.group_id == Some(group_id))
+            .any(|tab| {
+                tab.pane_group
+                    .as_ref(app)
+                    .agent_terminal_views(app)
+                    .iter()
+                    .any(|terminal| terminal.as_ref(app).agent_is_asleep())
+            })
     }
 
     /// Brings a tab forward for the control CLI, as the activate-tab action does. Like going to a
