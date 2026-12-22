@@ -2608,6 +2608,12 @@ fn tab_origin_launch_joins_source_family_and_section() {
             let unrelated_id = workspace.active_tab_pane_group().id();
             // Source identity, not active tab, controls insertion and grouping.
             workspace.tabs[workspace.active_tab_index].group_id = None;
+            // Just below the section, whose top it opened at.
+            workspace.move_tab_to_index(
+                workspace.active_tab_index,
+                workspace.active_tab_index + 2,
+                ctx,
+            );
             workspace.launch_command_in_new_tab("true".into(), None, Some(origin.clone()), ctx);
             assert_eq!(workspace.active_tab_index(), parent + 1);
             assert_eq!(workspace.tabs[parent + 1].group_id, parent_group);
@@ -2956,6 +2962,12 @@ fn new_tab_below_lands_after_source_family_in_its_section() {
             workspace.launch_command_in_new_tab("true".into(), None, Some(origin), ctx);
             workspace.add_terminal_tab(false, ctx);
             workspace.tabs[workspace.active_tab_index].group_id = None;
+            // Just below the section, whose top it opened at.
+            workspace.move_tab_to_index(
+                workspace.active_tab_index,
+                workspace.active_tab_index + 3,
+                ctx,
+            );
             let unrelated_id = workspace.active_tab_pane_group().id();
 
             // A missing directory falls back to the default new-tab directory.
@@ -3216,9 +3228,7 @@ fn test_close_tabs_with_long_running_process_waits_for_unsaved_state_confirmatio
 }
 
 #[test]
-fn test_close_active_tab_activates_tab_above() {
-    // Tabs are locked to the vertical layout, so closing the active tab
-    // activates the tab above it (the previous index).
+fn closing_the_active_tab_activates_the_tab_below() {
     let _vertical_tabs_guard = FeatureFlag::VerticalTabs.override_enabled(true);
     App::test((), |mut app| async move {
         initialize_app(&mut app);
@@ -3228,14 +3238,46 @@ fn test_close_active_tab_activates_tab_above() {
         workspace.update(&mut app, |workspace, ctx| {
             workspace.add_terminal_tab(false, ctx);
             workspace.add_terminal_tab(false, ctx);
-            let tab_above_id = workspace.get_pane_group_view(0).unwrap().id();
+            let tab_below_id = workspace.get_pane_group_view(2).unwrap().id();
 
             workspace.activate_tab(1, ctx);
             workspace.close_tab(1, true, true, ctx);
 
             assert_eq!(workspace.tab_count(), 2);
-            assert_eq!(workspace.active_tab_index(), 0);
-            assert_eq!(workspace.active_tab_pane_group().id(), tab_above_id);
+            assert_eq!(workspace.active_tab_index(), 1);
+            assert_eq!(workspace.active_tab_pane_group().id(), tab_below_id);
+        });
+    });
+}
+
+#[test]
+fn closing_the_active_tab_passes_over_a_collapsed_section() {
+    let _vertical_tabs_guard = FeatureFlag::VerticalTabs.override_enabled(true);
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+
+        workspace.update(&mut app, |workspace, ctx| {
+            for _ in 0..4 {
+                workspace.add_terminal_tab(false, ctx);
+            }
+            // Tab 2 is alone in a section, which is collapsed.
+            workspace.new_tab_group_from_tab(2, ctx);
+            let hidden = workspace
+                .tabs
+                .iter()
+                .position(|tab| tab.group_id.is_some())
+                .expect("expected a tab in a section");
+            assert!(hidden > 0 && hidden + 1 < workspace.tabs.len());
+            let group_id = workspace.tabs[hidden].group_id.unwrap();
+            workspace.activate_tab(hidden - 1, ctx);
+            workspace.tab_groups.get_mut(&group_id).unwrap().collapsed = true;
+            let next_listed = workspace.tabs[hidden + 1].pane_group.id();
+
+            workspace.close_tab(hidden - 1, true, true, ctx);
+            assert_eq!(workspace.active_tab_pane_group().id(), next_listed);
         });
     });
 }
@@ -6595,116 +6637,78 @@ fn test_ungroup_tabs_removes_section_without_closing_sessions() {
     });
 }
 
-#[test]
-fn test_new_tab_with_after_all_tabs_setting_lands_at_group_end() {
-    // With `new_tab_placement = AfterAllTabs` and the active tab in a
-    // group, a new tab should land at the end of the group's contiguous
-    // run instead of at the workspace's global end so group contiguity
-    // is preserved while honoring the user's "end" placement preference.
-    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
-
-    App::test((), |mut app| async move {
-        initialize_app(&mut app);
-        app.update(|ctx| {
-            TabSettings::handle(ctx).update(ctx, |settings, ctx| {
-                report_if_error!(settings
-                    .new_tab_placement
-                    .set_value(NewTabPlacement::AfterAllTabs, ctx));
-            });
-        });
-
-        let workspace = mock_workspace(&mut app);
-        workspace.update(&mut app, |workspace, ctx| {
-            // Create a group and add a second tab so the group has two
-            // contiguous members.
-            workspace.handle_action(
-                &WorkspaceAction::SelectNewSessionMenuItem(NewSessionMenuItem::CreateNewTabGroup),
-                ctx,
-            );
-            let group_id = workspace.tabs[workspace.active_tab_index()]
-                .group_id
-                .expect("active tab should be in a group");
-            workspace.add_terminal_tab(false, ctx);
-
-            // Add an ungrouped tab past the end of the group by first
-            // activating the trailing ungrouped tab.
-            let ungrouped_idx = workspace
-                .tabs
-                .iter()
-                .position(|t| t.group_id.is_none())
-                .expect("expected at least one ungrouped tab");
-            workspace.activate_tab(ungrouped_idx, ctx);
-            workspace.add_terminal_tab(false, ctx);
-
-            // Now activate the first grouped tab and add a new tab. With
-            // `AfterAllTabs`, the new tab must land at the end of the
-            // group's contiguous run rather than past the trailing
-            // ungrouped tabs.
-            let first_grouped_idx = workspace
-                .tabs
-                .iter()
-                .position(|t| t.group_id == Some(group_id))
-                .expect("expected at least one grouped tab");
-            workspace.activate_tab(first_grouped_idx, ctx);
-
-            let group_run_end_before = workspace
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.group_id == Some(group_id))
-                .map(|(idx, _)| idx)
-                .max()
-                .expect("group should be non-empty")
-                + 1;
-
-            workspace.add_terminal_tab(false, ctx);
-
-            // The new tab lands at the prior group-run end, inherits the
-            // group_id, and keeps the group's run contiguous.
-            assert_eq!(workspace.active_tab_index(), group_run_end_before);
-            assert_eq!(
-                workspace.tabs[group_run_end_before].group_id,
-                Some(group_id)
-            );
-
-            let group_indices: Vec<usize> = workspace
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.group_id == Some(group_id))
-                .map(|(idx, _)| idx)
-                .collect();
-            assert!(
-                group_indices.windows(2).all(|w| w[1] == w[0] + 1),
-                "group's tab indices should be contiguous, got {group_indices:?}"
-            );
-        });
-    });
+/// Asserts that `group_id`'s tabs are next to each other, and returns where they are.
+fn contiguous_group_indices(workspace: &Workspace, group_id: TabGroupId) -> Vec<usize> {
+    let indices: Vec<usize> = group_member_indices(&workspace.tabs, group_id).collect();
+    assert!(
+        indices.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "a section's tabs should be contiguous, got {indices:?}"
+    );
+    indices
 }
 
 #[test]
-fn test_new_tab_with_after_current_tab_setting_lands_after_active_tab_in_group() {
-    // With `new_tab_placement = AfterCurrentTab` and the active tab in the
-    // middle of a group, a new tab should land immediately after the active
-    // tab and inherit the group_id, preserving group contiguity rather than
-    // jumping to the end of the group or past it.
+fn new_tab_from_inside_a_section_lands_at_its_top() {
+    // The placement setting is about tabs outside sections. In a section, a new tab goes to the
+    // top whichever way it is set, and whichever of the section's tabs is active.
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    for placement in [
+        NewTabPlacement::AfterCurrentTab,
+        NewTabPlacement::AfterAllTabs,
+    ] {
+        App::test((), |mut app| async move {
+            initialize_app(&mut app);
+            app.update(|ctx| {
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.new_tab_placement.set_value(placement, ctx));
+                });
+            });
+
+            let workspace = mock_workspace(&mut app);
+            workspace.update(&mut app, |workspace, ctx| {
+                workspace.add_terminal_tab(false, ctx);
+                workspace.handle_action(
+                    &WorkspaceAction::SelectNewSessionMenuItem(
+                        NewSessionMenuItem::CreateNewTabGroup,
+                    ),
+                    ctx,
+                );
+                let group_id = workspace.tabs[workspace.active_tab_index()]
+                    .group_id
+                    .expect("active tab should be in a group");
+                workspace.add_terminal_tab(false, ctx);
+                let members = contiguous_group_indices(workspace, group_id);
+                assert_eq!(members.len(), 2);
+
+                // From the section's last tab, with the keyboard shortcut's action.
+                workspace.activate_tab(members[1], ctx);
+                workspace.add_terminal_tab(false, ctx);
+                let with_third = contiguous_group_indices(workspace, group_id);
+                assert_eq!(with_third.len(), 3);
+                assert_eq!(workspace.active_tab_index(), with_third[0]);
+
+                // And with the section's plus button.
+                workspace.activate_tab(with_third[2], ctx);
+                let shortcut_tab = workspace.tabs[with_third[0]].pane_group.id();
+                workspace.handle_action(&WorkspaceAction::NewTabInGroup(group_id), ctx);
+                let with_fourth = contiguous_group_indices(workspace, group_id);
+                assert_eq!(with_fourth.len(), 4);
+                assert_eq!(workspace.active_tab_index(), with_fourth[0]);
+                assert_eq!(workspace.tabs[with_fourth[1]].pane_group.id(), shortcut_tab);
+            });
+        });
+    }
+}
+
+#[test]
+fn plus_button_of_another_section_adds_the_tab_at_its_top() {
     let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
 
     App::test((), |mut app| async move {
         initialize_app(&mut app);
-        app.update(|ctx| {
-            TabSettings::handle(ctx).update(ctx, |settings, ctx| {
-                report_if_error!(settings
-                    .new_tab_placement
-                    .set_value(NewTabPlacement::AfterCurrentTab, ctx));
-            });
-        });
-
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, ctx| {
-            // Create a group and grow it to two contiguous members so we can
-            // activate the first one (i.e. a member that isn't at the end of
-            // the group's run).
             workspace.handle_action(
                 &WorkspaceAction::SelectNewSessionMenuItem(NewSessionMenuItem::CreateNewTabGroup),
                 ctx,
@@ -6713,46 +6717,17 @@ fn test_new_tab_with_after_current_tab_setting_lands_after_active_tab_in_group()
                 .group_id
                 .expect("active tab should be in a group");
             workspace.add_terminal_tab(false, ctx);
-
-            // Activate the first grouped tab so the next insertion happens in
-            // the middle of the group's contiguous run.
-            let first_grouped_idx = workspace
+            let outside = workspace
                 .tabs
                 .iter()
-                .position(|t| t.group_id == Some(group_id))
-                .expect("expected at least one grouped tab");
-            workspace.activate_tab(first_grouped_idx, ctx);
+                .position(|tab| tab.group_id.is_none())
+                .expect("expected a tab outside the section");
+            workspace.activate_tab(outside, ctx);
 
-            let expected_new_idx = first_grouped_idx + 1;
-
-            workspace.add_terminal_tab(false, ctx);
-
-            // The new tab lands immediately after the previously-active
-            // grouped tab, inherits its group_id, and keeps the group's run
-            // contiguous.
-            assert_eq!(workspace.active_tab_index(), expected_new_idx);
-            assert_eq!(
-                workspace.tabs[expected_new_idx].group_id,
-                Some(group_id),
-                "new tab should inherit the active tab's group_id"
-            );
-
-            let group_indices: Vec<usize> = workspace
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.group_id == Some(group_id))
-                .map(|(idx, _)| idx)
-                .collect();
-            assert_eq!(
-                group_indices.len(),
-                3,
-                "group should have grown to three members"
-            );
-            assert!(
-                group_indices.windows(2).all(|w| w[1] == w[0] + 1),
-                "group's tab indices should be contiguous, got {group_indices:?}"
-            );
+            workspace.handle_action(&WorkspaceAction::NewTabInGroup(group_id), ctx);
+            let members = contiguous_group_indices(workspace, group_id);
+            assert_eq!(members.len(), 3);
+            assert_eq!(workspace.active_tab_index(), members[0]);
         });
     });
 }

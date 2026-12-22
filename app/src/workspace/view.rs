@@ -8354,8 +8354,8 @@ impl Workspace {
         ctx.notify();
     }
 
-    /// An active member reuses the normal new-tab inheritance + placement;
-    /// otherwise the new tab is appended to the end of the group's run.
+    /// Opens a new tab at the top of the section. An active member reuses the
+    /// normal new-tab inheritance + placement, which already does that.
     fn new_tab_in_group(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) {
         if !FeatureFlag::GroupedTabs.is_enabled() || !self.tab_groups.contains_key(&group_id) {
             return;
@@ -8379,12 +8379,14 @@ impl Workspace {
         }
 
         // If the active tab is a member of the group, the new tab inherits this group on creation.
-        // Otherwise we must manually update it here, and place this new tab at the end of the group.
+        // Otherwise we must manually update it here, and place this new tab at the top of the group.
         if !active_is_member {
             let new_idx = self.active_tab_index;
             // Resolve the destination from the group's existing members before
             // adding the new tab to the group.
-            let target_index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
+            let target_index = self
+                .first_index_in_group(group_id)
+                .unwrap_or(self.tabs.len());
             if let Some(tab) = self.tabs.get_mut(new_idx) {
                 tab.group_id = Some(group_id);
             }
@@ -13283,15 +13285,7 @@ impl Workspace {
 
         match index.cmp(&self.active_tab_index) {
             Ordering::Equal => {
-                // Horizontal tabs should activate the tab that was immediately to the
-                // right of the closed tab. After removal, that tab has the same index.
-                // If the closed tab was the last tab, fall back to the previous tab.
-                let active_index = if uses_vertical_tabs() {
-                    index.saturating_sub(1)
-                } else {
-                    index.min(self.tabs.len() - 1)
-                };
-                self.activate_tab_internal(active_index, ctx);
+                self.activate_tab_internal(self.tab_to_show_after_closing(index), ctx);
             }
             Ordering::Less => {
                 // If we are closing a tab before the active tab we need to adjust
@@ -13303,6 +13297,22 @@ impl Workspace {
 
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
+    }
+
+    /// The tab to show once the active one, which was at `index`, is gone: the next one below it
+    /// (or to its right), which now has its index. Tabs a collapsed section hides are passed over.
+    /// With none below, it is the nearest one above.
+    fn tab_to_show_after_closing(&self, index: usize) -> usize {
+        let is_listed = |index: &usize| {
+            !self.tabs[*index]
+                .group_id
+                .and_then(|id| self.tab_groups.get(&id))
+                .is_some_and(|group| group.collapsed)
+        };
+        (index..self.tabs.len())
+            .find(is_listed)
+            .or_else(|| (0..index).rev().find(is_listed))
+            .unwrap_or_else(|| index.min(self.tabs.len().saturating_sub(1)))
     }
 
     fn should_confirm_close_session(&self, ctx: &mut ViewContext<Self>) -> bool {
@@ -14384,9 +14394,8 @@ impl Workspace {
     }
 
     /// Returns where a newly-opened tab should be inserted and the group it
-    /// should inherit, so it joins the active tab's group (keeping that group
-    /// contiguous) instead of splitting it. Honors the `NewTabPlacement`
-    /// setting within the group's bounds.
+    /// should inherit. In a section, it goes to the top of that section, where
+    /// it is in view. Outside one, it follows the `NewTabPlacement` setting.
     fn new_tab_index_and_group(&self, ctx: &AppContext) -> (usize, Option<TabGroupId>) {
         let active_group_id = if FeatureFlag::GroupedTabs.is_enabled() {
             self.tabs
@@ -14396,12 +14405,12 @@ impl Workspace {
             None
         };
 
+        if let Some(first) = active_group_id.and_then(|id| self.first_index_in_group(id)) {
+            return (first, active_group_id);
+        }
+
         let insert_idx = match TabSettings::as_ref(ctx).new_tab_placement {
-            // Land at the end of the group's contiguous run rather than past it
-            // so the "after all tabs" preference is honored within the group.
-            NewTabPlacement::AfterAllTabs => active_group_id
-                .and_then(|gid| self.index_after_group(gid))
-                .unwrap_or_else(|| self.tab_count()),
+            NewTabPlacement::AfterAllTabs => self.tab_count(),
             // After the active tab's whole family, so a new tab never lands between a
             // source and its forks.
             NewTabPlacement::AfterCurrentTab => {
@@ -14409,15 +14418,8 @@ impl Workspace {
             }
         };
 
-        // A standalone (ungrouped) new tab must not land inside the pinned
-        // region; a tab joining a group already sits wherever its group lives.
-        let insert_idx = if active_group_id.is_none() {
-            self.clamp_to_unpinned_region(&self.tabs, insert_idx)
-        } else {
-            insert_idx
-        };
-
-        (insert_idx, active_group_id)
+        // A standalone (ungrouped) new tab must not land inside the pinned region.
+        (self.clamp_to_unpinned_region(&self.tabs, insert_idx), None)
     }
 
     pub fn add_tab_with_pane_layout(
