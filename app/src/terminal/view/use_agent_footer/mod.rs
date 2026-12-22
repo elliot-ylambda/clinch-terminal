@@ -270,7 +270,8 @@ fn is_claude_composer_rule(grid: &GridHandler, row_idx: usize) -> bool {
         return false;
     };
     let columns = grid.columns().min(row.len());
-    if columns == 0 {
+    // Most rows on screen hold no rule at all, and this runs for each of them.
+    if !(0..columns).any(|col| row[col].c == CLAUDE_COMPOSER_RULE) {
         return false;
     }
 
