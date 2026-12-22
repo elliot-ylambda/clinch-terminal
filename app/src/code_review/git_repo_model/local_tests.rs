@@ -55,7 +55,7 @@ async fn concurrent_worktrees_keep_their_own_branch_and_all_changes() -> anyhow:
     let dir = tempfile::tempdir()?;
     let repo = git2::Repository::init_opts(
         dir.path().join("repo"),
-        git2::RepositoryInitOptions::new().initial_head("main"),
+        git2::RepositoryInitOptions::new().initial_head("main")?,
     )?;
     let author = git2::Signature::now("Test", "test@example.com")?;
     let mut tree = repo.treebuilder(None)?;

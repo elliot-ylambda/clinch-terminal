@@ -5,6 +5,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained; same Linux-only ashpd -> zbus path as zvariant (RUSTSEC-2026-0370)." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained; same Linux-only ashpd -> zbus path as zvariant (RUSTSEC-2026-0370)." },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (via hpke -> x25519-dalek, managed secrets) is affected only when built with nightly Rust and run on an AVX-512 CPU (runtime backend selection). Clinch builds on stable (rust-toolchain.toml) and ships Apple Silicon only. The fix is 5.1.0, which needs x25519-dalek 3 and an hpke release on it." },
+    { id = "RUSTSEC-2026-0709", reason = "rquickjs-sys 0.3.1 vendors a quickjs-ng with memory-safety bugs. It comes in only through the optional completions_v2 / plugin_host features, which no Clinch build turns on (cargo tree -i rquickjs-sys with the release features prints nothing). Move warp_js to rquickjs 0.15 or later and drop this before ever turning them on." },
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, but considered to be complete." },
     { id = "RUSTSEC-2024-0388", reason = "derivative is unmaintained; we should try to find an alternative." },
     { id = "RUSTSEC-2024-0425", reason = "get-size is unmaintained; we should try to find an alternative." },
