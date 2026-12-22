@@ -27671,6 +27671,9 @@ impl TypedActionView for Workspace {
             WakeTab(index) => {
                 self.wake_tab(*index, ctx);
             }
+            WakeTabGroup(group_id) => {
+                self.wake_tab_group(*group_id, ctx);
+            }
             WakePane(locator) => {
                 self.wake_pane(*locator, ctx);
             }

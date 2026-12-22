@@ -4,9 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use settings::Setting as _;
+use warp_core::features::FeatureFlag;
 use warpui::windowing::state::ApplicationStage;
 use warpui::windowing::WindowManager;
-use warpui::App;
+use warpui::{App, TypedActionView as _};
 
 use super::*;
 use crate::settings::ClinchSleepIdleAgentTabsAfterHours;
@@ -15,6 +16,7 @@ use crate::terminal::cli_agent_sessions::{CLIAgentSessionStatus, CLIAgentSession
 use crate::terminal::CLIAgent;
 use crate::workspace::view::tests::{initialize_app, mock_workspace};
 use crate::workspace::view::PanesLayout;
+use crate::workspace::WorkspaceAction;
 
 /// Adds a background tab with a Claude Code agent sitting idle in it.
 fn add_idle_agent_tab(
@@ -190,6 +192,37 @@ fn waking_a_tab_starts_each_asleep_agent_in_it_once() {
             assert_eq!(workspace.wake_tab(index, ctx), 0);
         });
         assert_eq!(starts.get(), 1);
+    });
+}
+
+#[test]
+fn waking_a_section_starts_its_asleep_agents_and_no_others() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let workspace = mock_workspace(&mut app);
+        let (inside, outside) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        workspace.update(&mut app, |workspace, ctx| {
+            mark_window_active(ctx);
+            let group_id = TabGroupId::new();
+            for (in_section, starts) in [(true, &inside), (true, &inside), (false, &outside)] {
+                let (index, terminal) = add_idle_agent_tab(workspace, ctx);
+                workspace.tabs[index].group_id = in_section.then_some(group_id);
+                let starts = starts.clone();
+                terminal.update(ctx, |view, ctx| {
+                    view.defer_agent_start(Box::new(move |_| starts.set(starts.get() + 1)));
+                    view.mark_agent_asleep(chrono::Utc::now(), ctx);
+                });
+            }
+            let active = workspace.active_tab_pane_group().id();
+            assert!(workspace.tab_group_has_asleep_agent(group_id, ctx));
+
+            workspace.handle_action(&WorkspaceAction::WakeTabGroup(group_id), ctx);
+            assert!(!workspace.tab_group_has_asleep_agent(group_id, ctx));
+            assert_eq!(workspace.wake_tab_group(group_id, ctx), 0);
+            assert_eq!(workspace.active_tab_pane_group().id(), active);
+        });
+        assert_eq!((inside.get(), outside.get()), (2, 0));
     });
 }
 
