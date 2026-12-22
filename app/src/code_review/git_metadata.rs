@@ -25,6 +25,7 @@ async fn read_with_limit<T>(
     scan: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     use std::time::Duration;
+
     use warpui::r#async::FutureExt as _;
 
     let _permit = slots.acquire().await?;
@@ -35,8 +36,10 @@ async fn read_with_limit<T>(
 
 #[cfg(all(test, feature = "local_fs"))]
 mod tests {
+    use futures::future::pending;
+    use futures::poll;
+
     use super::*;
-    use futures::{future::pending, poll};
 
     #[tokio::test]
     async fn scans_queue_in_order_and_release_on_cancellation_or_error() {
