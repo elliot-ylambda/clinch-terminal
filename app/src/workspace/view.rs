@@ -23088,7 +23088,7 @@ impl Workspace {
         // click target and detail panel.
         {
             let usage_model = CliAgentUsageModel::as_ref(ctx);
-            let snapshot = usage_model.latest().clone();
+            let snapshot = usage_model.latest();
             let refresh_pending = usage_model.refresh_pending();
             let usage_settings = CliAgentUsageSettings::as_ref(ctx);
             let plan_limits = PlanLimitsState {
@@ -23104,7 +23104,7 @@ impl Workspace {
                 self.cli_agent_usage_codex_mouse_state.clone(),
             ];
             if let Some(widget) = render_cli_agent_usage_header(
-                &snapshot,
+                snapshot,
                 plan_limits,
                 &visibility,
                 appearance,
@@ -28920,9 +28920,9 @@ impl View for Workspace {
         // check the widget uses, so the anchor is always registered when shown.
         if let Some(provider) = self.cli_agent_usage_panel_provider {
             let usage_model = CliAgentUsageModel::as_ref(app);
-            let snapshot = usage_model.latest().clone();
+            let snapshot = usage_model.latest();
             let refresh_pending = usage_model.refresh_pending();
-            if cli_agent_usage::format::chip_halves(&snapshot).is_some() {
+            if cli_agent_usage::format::chip_halves(snapshot).is_some() {
                 let usage_settings = CliAgentUsageSettings::as_ref(app);
                 let plan_limits = PlanLimitsState {
                     enabled: *usage_settings.show_plan_limits,
@@ -28947,7 +28947,7 @@ impl View for Workspace {
                 };
                 stack.add_positioned_overlay_child(
                     Dismiss::new(render_cli_agent_usage_panel(
-                        &snapshot,
+                        snapshot,
                         appearance,
                         provider,
                         plan_limits,
