@@ -2325,8 +2325,9 @@ impl SettingsWidget for MemoryGuardLimitWidget {
                 .finish(),
             Some(
                 "Any process started from a Clinch tab, such as a script a Claude Code or Codex \
-                 session runs, is stopped once it uses this much memory, and Clinch tells you \
-                 which one and where. Processes outside Clinch are never touched."
+                 session runs, is stopped once it uses this much memory. Clinch tells you the \
+                 first time a program is stopped in a folder, and logs any repeats. Processes \
+                 outside Clinch are never touched."
                     .into(),
             ),
         )

@@ -79,6 +79,42 @@ fn describe_names_the_process_size_session_and_worktree() {
     );
 }
 
+fn stopped(pid: i32, name: &str, cwd: Option<&str>) -> StoppedProcess {
+    StoppedProcess {
+        pid,
+        name: name.into(),
+        footprint_bytes: 9 * 1024 * 1024 * 1024,
+        cwd: cwd.map(Into::into),
+        agent: Some("codex".into()),
+    }
+}
+
+#[test]
+fn notice_is_short_and_names_only_the_folder() {
+    assert_eq!(
+        notice(&stopped(1, "osascript", Some("/work/trees/night-deploy"))),
+        "Stopped osascript in night-deploy: it was using 9.0 GB of memory"
+    );
+    for cwd in [None, Some("/")] {
+        assert_eq!(
+            notice(&stopped(1, "osascript", cwd)),
+            "Stopped osascript: it was using 9.0 GB of memory"
+        );
+    }
+}
+
+#[test]
+fn a_repeat_of_the_same_program_in_the_same_folder_is_noticed_once() {
+    let mut guard = MemoryGuard::default();
+    let first = stopped(1, "osascript", Some("/a"));
+    assert!(!guard.already_noticed(&first));
+    guard.noticed.insert(notice_key(&first));
+
+    assert!(guard.already_noticed(&stopped(2, "osascript", Some("/a"))));
+    assert!(!guard.already_noticed(&stopped(3, "git", Some("/a"))));
+    assert!(!guard.already_noticed(&stopped(4, "osascript", Some("/b"))));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn stops_a_real_child_that_passes_the_limit_and_spares_one_below_it() {

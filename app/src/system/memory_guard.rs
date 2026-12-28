@@ -13,6 +13,7 @@
 //! swapped memory, and kills any descendant above the limit.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use warpui::{Entity, ModelContext, SingletonEntity};
@@ -39,12 +40,20 @@ pub struct StoppedProcess {
     pub agent: Option<String>,
 }
 
-pub struct MemoryGuard;
+/// What makes two stops the same news to the user: the program and the folder it ran in.
+type NoticeKey = (String, Option<String>);
+
+#[derive(Default)]
+pub struct MemoryGuard {
+    /// The stops already shown since Clinch started. An agent often retries a command that was
+    /// stopped, so repeats go to the log only.
+    noticed: HashSet<NoticeKey>,
+}
 
 impl MemoryGuard {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
         Self::schedule_scan(ctx);
-        Self
+        Self::default()
     }
 
     fn schedule_scan(ctx: &mut ModelContext<Self>) {
@@ -68,8 +77,10 @@ impl MemoryGuard {
 
     fn report(&mut self, stopped: Vec<StoppedProcess>, ctx: &mut ModelContext<Self>) {
         for process in stopped {
-            let message = describe(&process);
-            log::warn!("Memory guard: {message}");
+            log::warn!("Memory guard: {}", describe(&process));
+            if self.already_noticed(&process) {
+                continue;
+            }
             let Some(window_id) = ctx
                 .windows()
                 .active_window()
@@ -77,10 +88,16 @@ impl MemoryGuard {
             else {
                 continue;
             };
+            let message = notice(&process);
+            self.noticed.insert(notice_key(&process));
             ToastStack::handle(ctx).update(ctx, |toasts, ctx| {
-                toasts.add_persistent_toast(DismissibleToast::error(message), window_id, ctx);
+                toasts.add_ephemeral_toast(DismissibleToast::error(message), window_id, ctx);
             });
         }
+    }
+
+    fn already_noticed(&self, process: &StoppedProcess) -> bool {
+        self.noticed.contains(&notice_key(process))
     }
 }
 
@@ -95,7 +112,26 @@ pub(crate) fn limit_bytes(limit_gb: u32) -> Option<u64> {
     (limit_gb > 0).then(|| u64::from(limit_gb) * BYTES_PER_GB)
 }
 
-/// The one-line notice shown to the user and written to the log.
+fn notice_key(process: &StoppedProcess) -> NoticeKey {
+    (process.name.clone(), process.cwd.clone())
+}
+
+/// The short notice shown to the user. The log line has the rest.
+pub(crate) fn notice(process: &StoppedProcess) -> String {
+    let gb = process.footprint_bytes as f64 / BYTES_PER_GB as f64;
+    let folder = process
+        .cwd
+        .as_deref()
+        .and_then(|cwd| Path::new(cwd).file_name())
+        .map(|folder| format!(" in {}", folder.to_string_lossy()))
+        .unwrap_or_default();
+    format!(
+        "Stopped {}{folder}: it was using {gb:.1} GB of memory",
+        process.name
+    )
+}
+
+/// The full line written to the log for every stop.
 pub(crate) fn describe(process: &StoppedProcess) -> String {
     let gb = process.footprint_bytes as f64 / BYTES_PER_GB as f64;
     let mut message = format!(
