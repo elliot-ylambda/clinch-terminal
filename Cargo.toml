@@ -534,9 +534,11 @@ opt-level = "s"
 
 [patch.crates-io]
 # Compatibility-only dependency updates until these parents adopt the fixed
-# crypto/compression/SQLite releases. Provenance and removal criteria live in the patch README.
+# crypto/compression/SQLite releases, and one unreleased upstream fix (eventsource-stream).
+# Provenance and removal criteria live in the patch README.
 aws-config = { path = "third_party/security-patches/aws-config-1.8.16" }
 diesel = { path = "third_party/security-patches/diesel-2.3.14" }
+eventsource-stream = { path = "third_party/security-patches/eventsource-stream-0.2.3" }
 opentelemetry-otlp = { path = "third_party/security-patches/opentelemetry-otlp-0.32.0" }
 tantivy-sstable = { path = "third_party/security-patches/tantivy-sstable-0.7.0" }
 # Pinned to the merge commit of servo/core-foundation-rs#746, which fixes a
